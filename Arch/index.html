@@ -2247,11 +2247,11 @@ html[data-theme="light"] .composer:focus-within{
 .tool-btn:hover{ background: rgba(255,255,255,0.06) !important; color: var(--text) !important; }
 html[data-theme="light"] .tool-btn:hover{ background: rgba(0,0,0,0.055) !important; }
 .tool-btn:active{ transform: scale(0.95) !important; }
-.tool-btn.search-on{
+.tool-btn.search-on, .tool-btn.deepthink-on{
   background: rgba(255,255,255,0.11) !important;
   color: var(--text) !important;
 }
-html[data-theme="light"] .tool-btn.search-on{
+html[data-theme="light"] .tool-btn.search-on, html[data-theme="light"] .tool-btn.deepthink-on{
   background: rgba(0,0,0,0.09) !important;
   color: var(--text) !important;
 }
@@ -2928,6 +2928,12 @@ html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{ background: rgba(0,0,0
                     </div>
                    </div>
                 <div class="composer-right">
+                  <div class="tool-btn deepthink-toggle-btn" id="deepThinkToggle" title="Deep Think: off" role="button" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M9.5 2a3.5 3.5 0 0 0-3.2 2.1A3.5 3.5 0 0 0 4 7.5a3.5 3.5 0 0 0 1 2.4A3.5 3.5 0 0 0 6.5 16H9v4a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2v-4h2.5a3.5 3.5 0 0 0 1.5-6.1A3.5 3.5 0 0 0 20 7.5a3.5 3.5 0 0 0-2.3-3.4A3.5 3.5 0 0 0 14.5 2"/>
+                      <path d="M12 6v10M9 11h6"/>
+                    </svg>
+                  </div>
                   <div class="tool-btn search-toggle-btn" id="searchToggle" title="Deep web search: off">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                       <circle cx="12" cy="12" r="8.5"/>
@@ -2975,6 +2981,12 @@ html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{ background: rgba(0,0,0
                      </div>
                    </div>
                 <div class="composer-right">
+                  <div class="tool-btn deepthink-toggle-btn" id="deepThinkToggle2" title="Deep Think: off" role="button" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M9.5 2a3.5 3.5 0 0 0-3.2 2.1A3.5 3.5 0 0 0 4 7.5a3.5 3.5 0 0 0 1 2.4A3.5 3.5 0 0 0 6.5 16H9v4a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2v-4h2.5a3.5 3.5 0 0 0 1.5-6.1A3.5 3.5 0 0 0 20 7.5a3.5 3.5 0 0 0-2.3-3.4A3.5 3.5 0 0 0 14.5 2"/>
+                      <path d="M12 6v10M9 11h6"/>
+                    </svg>
+                  </div>
                   <div class="tool-btn search-toggle-btn" id="searchToggle2" title="Deep web search: off">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                       <circle cx="12" cy="12" r="8.5"/>
@@ -3145,12 +3157,12 @@ html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{ background: rgba(0,0,0
 <!-- ===================== VOICE SETTINGS MODAL ===================== -->
 <div class="modal-overlay" id="modalOverlay">
   <div class="modal-card settings-shell" id="settingsModal">
-    <nav class="set-nav"><div class="set-brand">Settings</div><button class="set-tab active" data-pane="general"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M4 10h16"/></svg>General</button><button class="set-tab" data-pane="profile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-3.6 3.6-5.4 7-5.4s6.2 1.8 7 5.4"/></svg>Profile</button><button class="set-tab" data-pane="personality"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.4 5.6 6 .6-4.5 4 1.4 5.9L12 15.2 6.7 19.1l1.4-5.9-4.5-4 6-.6z"/></svg>Personality</button><button class="set-tab" data-pane="skills"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8l-4 4 4 4M16 8l4 4-4 4"/></svg>Skills</button><button class="set-tab" data-pane="memory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14v10H9l-4 4z"/></svg>Memory</button><button class="set-tab" data-pane="keys"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="11" rx="3"/><path d="M7 11h.01M11 11h.01M15 11h.01M8 15h8"/></svg>Shortcuts</button><div class="set-foot">Arch</div></nav>
+    <nav class="set-nav"><div class="set-brand">Settings</div><button class="set-tab active" data-pane="general"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M4 10h16"/></svg>General</button><button class="set-tab" data-pane="profile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-3.6 3.6-5.4 7-5.4s6.2 1.8 7 5.4"/></svg>Profile</button><button class="set-tab" data-pane="personality"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.4 5.6 6 .6-4.5 4 1.4 5.9L12 15.2 6.7 19.1l1.4-5.9-4.5-4 6-.6z"/></svg>Personality</button><button class="set-tab" data-pane="memory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14v10H9l-4 4z"/></svg>Memory</button><button class="set-tab" data-pane="keys"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="11" rx="3"/><path d="M7 11h.01M11 11h.01M15 11h.01M8 15h8"/></svg>Shortcuts</button><div class="set-foot">Arch</div></nav>
     <div class="set-main">
       <div class="modal-card-header"><div><h2>Settings</h2><p>Choose how Arch acts and what it calls you.</p></div><div class="modal-close rippler" id="modalClose">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </div></div>
-      <div class="set-scroll"><section class="set-pane active" data-pane="general"><h3 class="pane-h">General</h3><p class="pane-sub">Appearance and how the interface behaves.</p><div class="set-card"><div class="set-row"><div class="sl"><b>Theme</b><span>Switch between the dark and light interface.</span></div><div class="seg" id="segTheme"><button data-t="dark">Dark</button><button data-t="light">Light</button></div></div><div class="set-row"><div class="sl"><b>Close sidebar after opening a section</b><span>The sidebar tucks away once your chat, library, or agent has loaded.</span></div><div class="sw" id="swAutoClose" role="switch" tabindex="0"></div></div><div class="set-row"><div class="sl"><b>Reduce motion</b><span>Turn off transitions and animated reveals.</span></div><div class="sw" id="swReduce" role="switch" tabindex="0"></div></div></div></section><section class="set-pane" data-pane="profile"><h3 class="pane-h">Profile</h3><p class="pane-sub">How Arch addresses you, and the language it replies in.</p><div class="set-card"><div class="profile-set">
+      <div class="set-scroll"><section class="set-pane active" data-pane="general"><h3 class="pane-h">General</h3><p class="pane-sub">Appearance and how the interface behaves.</p><div class="set-card"><div class="set-row"><div class="sl"><b>Theme</b><span>Switch between the dark and light interface.</span></div><div class="seg" id="segTheme"><button data-t="dark">Dark</button><button data-t="light">Light</button></div></div><div class="set-row"><div class="sl"><b>Close sidebar after opening a section</b><span>The sidebar tucks away once your chat, library, or agent has loaded.</span></div><div class="sw" id="swAutoClose" role="switch" tabindex="0"></div></div><div class="set-row"><div class="sl"><b>Reduce motion</b><span>Turn off transitions and animated reveals.</span></div><div class="sw" id="swReduce" role="switch" tabindex="0"></div></div><div class="set-row"><div class="sl"><b>Offline-only mode</b><span>Block all outbound network calls and answer strictly with local models.</span></div><div class="sw" id="swOfflineOnly" role="switch" tabindex="0"></div></div></div></section><section class="set-pane" data-pane="profile"><h3 class="pane-h">Profile</h3><p class="pane-sub">How Arch addresses you, and the language it replies in.</p><div class="set-card"><div class="profile-set">
       <div class="vp-field">
         <label for="nicknameInput">Call me</label>
         <input type="text" id="nicknameInput" placeholder="User" maxlength="32">
@@ -3180,14 +3192,6 @@ html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{ background: rgba(0,0,0
         <div class="persona-chip" data-p="Poet">Poet</div>
       </div>
       <input type="text" class="persona-custom" id="personaCustom" placeholder="Or describe a custom style: e.g. 'warm British librarian'" maxlength="120">
-    </div></section><section class="set-pane" data-pane="skills"><h3 class="pane-h">Skills</h3><p class="pane-sub">Add capabilities from a GitHub repository.</p><div class="skills-section">
-      <h3>GitHub Skills</h3>
-      <div class="skill-install-row">
-        <input type="text" id="skillUrlInput" placeholder="GitHub URL (e.g. https://github.com/user/skill-name)">
-        <button class="skill-install-btn" id="skillInstallBtn">Install</button>
-      </div>
-       <div class="skill-list" id="skillList"><div class="skills-empty">No skills installed yet.</div></div>
-      <div class="skills-status" id="skillStatus"></div>
     </div></section><section class="set-pane" data-pane="memory"><h3 class="pane-h">Memory</h3><p class="pane-sub">Facts Arch keeps between conversations. Remove any you no longer want kept.</p><div class="skills-section">
       <h3>Memory</h3>
       <div class="skill-install-row">
@@ -3251,10 +3255,20 @@ async function askArch(messages, onChunk, onDone, onError, opts){
   opts = opts || {};
   let resp;
   try {
+    const reqBody = {
+      model: selectedModel,
+      messages,
+      temperature: 0.2,
+      top_p: 0.7,
+      top_k: 10,
+      ...(opts.search ? { search: true } : {}),
+      ...(opts.deep_think ? { deep_think: true } : {}),
+      ...(opts.offline_only ? { offline_only: true } : {}),
+    };
     resp = await apiFetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: selectedModel, messages, temperature: 0.2, top_p: 0.7, top_k: 10, ...(opts.search ? { search: true } : {}) }),
+      body: JSON.stringify(reqBody),
       signal: opts.signal || null,
     });
   } catch(e){ if(e.name === 'AbortError') return; onError(e); return; }
@@ -3265,6 +3279,43 @@ async function askArch(messages, onChunk, onDone, onError, opts){
   let currentEvent = '';
   let eventData = [];
   let streamEnded = false;
+  const onAbort = () => { try { reader.cancel().catch(() => {}); } catch(e){} };
+  if(opts.signal){
+    if(opts.signal.aborted){ onAbort(); return; }
+    opts.signal.addEventListener('abort', onAbort, { once: true });
+  }
+  const dispatchEvent = () => {
+    if(!eventData.length) return;
+    try {
+      const obj = JSON.parse(eventData.join('\n'));
+      if(currentEvent === 'system_action' && obj.action === 'open'){
+        if(opts.onSystemAction) opts.onSystemAction(obj);
+      } else if(currentEvent === 'agent_step'){
+        if(opts.onAgentStep) opts.onAgentStep(obj);
+      } else if(currentEvent === 'confirm_needed'){
+        if(opts.onConfirmNeeded) opts.onConfirmNeeded(obj);
+      } else if((currentEvent === 'done' && obj.done) || (currentEvent === '' && obj && obj.done === true)){
+        streamEnded = true;
+        onDone(true);
+      } else if(obj && (typeof obj.chunk === 'string' || typeof obj.content === 'string')){
+        const piece = typeof obj.content === 'string' ? obj.content : obj.chunk;
+        if(piece){
+          if(obj.role === 'search'){ if(opts.onSearch) opts.onSearch(piece); }
+          else onChunk(piece);
+        }
+      }
+    } catch(e){}
+    eventData = [];
+    currentEvent = '';
+  };
+  const processLine = (rawLine) => {
+    const line = rawLine.trim();
+    if(line.startsWith('event:')){ currentEvent = line.slice(6).trim(); return; }
+    if(line.startsWith(':')) return; // SSE comment/heartbeat
+    if(!line){ dispatchEvent(); return; }
+    if(!line.startsWith('data:')) return;
+    eventData.push(line.slice(5).trim());
+  };
   try {
     while(true){
       if(opts.signal && opts.signal.aborted) return;
@@ -3272,62 +3323,36 @@ async function askArch(messages, onChunk, onDone, onError, opts){
       if(done || streamEnded) break;
       buf += dec.decode(value, { stream: true });
       let idx;
-      // One SSE event = all consecutive data: lines up to the blank line.
-      // The server splits long payloads across data: lines, so accumulate
-      // first and parse once — parsing per line drops multiline content.
       while((idx = buf.indexOf('\n')) !== -1){
-        const line = buf.slice(0, idx).trim();
+        const rawLine = buf.slice(0, idx);
         buf = buf.slice(idx + 1);
-        if(line.startsWith('event:')){ currentEvent = line.slice(6).trim(); continue; }
-        if(line.startsWith(':')) continue; // SSE comment/heartbeat
-        if(!line){ // blank line: dispatch the buffered event
-          if(eventData.length){
-            try {
-              const obj = JSON.parse(eventData.join('\n'));
-              if(currentEvent === 'system_action' && obj.action === 'open'){
-                if(opts.onSystemAction) opts.onSystemAction(obj);
-              } else if(currentEvent === 'agent_step'){
-                if(opts.onAgentStep) opts.onAgentStep(obj);
-              } else if(currentEvent === 'confirm_needed'){
-                if(opts.onConfirmNeeded) opts.onConfirmNeeded(obj);
-              } else if((currentEvent === 'done' && obj.done) || (currentEvent === '' && obj && obj.done === true)){
-                streamEnded = true;
-                onDone(true);
-                eventData = [];
-                currentEvent = '';
-                break;
-              } else if(obj && (typeof obj.chunk === 'string' || typeof obj.content === 'string')){
-                const piece = typeof obj.content === 'string' ? obj.content : obj.chunk;
-                if(piece){
-                  if(obj.role === 'search'){ if(opts.onSearch) opts.onSearch(piece); }
-                  else onChunk(piece);
-                }
-              }
-            } catch(e){}
-            eventData = [];
-          }
-          currentEvent = '';
-          continue;
-        }
-        if(!line.startsWith('data:')) continue;
-        eventData.push(line.slice(5).trim());
+        processLine(rawLine);
+        if(streamEnded) break;
       }
     }
-    // Flush any trailing event without a terminating blank line
-    if(eventData.length && !streamEnded){
-      try {
-        const obj = JSON.parse(eventData.join('\n'));
-        if(currentEvent === 'agent_step'){ if(opts.onAgentStep) opts.onAgentStep(obj); }
-        else if(currentEvent === 'confirm_needed'){ if(opts.onConfirmNeeded) opts.onConfirmNeeded(obj); }
-        else if(obj && (typeof obj.content === 'string' || typeof obj.chunk === 'string')){
-          const piece = typeof obj.content === 'string' ? obj.content : obj.chunk;
-          if(piece) onChunk(piece);
-        }
-      } catch(e){}
+    // Flush any remaining multi-byte UTF-8 tail and unterminated final line so
+    // long responses are never truncated by renderer buffers.
+    buf += dec.decode();
+    if(buf.length && !streamEnded){
+      const tailLines = buf.split('\n');
+      for(const tl of tailLines){
+        processLine(tl);
+        if(streamEnded) break;
+      }
+      buf = '';
     }
-      } catch(e){ if(e.name === 'AbortError') { onDone(); return; } onError(e); return; }
-      // Ensure onDone is always called, even if stream exits early
-      if(!streamEnded) onDone();
+    if(eventData.length && !streamEnded){
+      dispatchEvent();
+    }
+  } catch(e){
+    if(e.name === 'AbortError' || (opts.signal && opts.signal.aborted)){ onDone(); return; }
+    onError(e);
+    return;
+  } finally {
+    if(opts.signal) opts.signal.removeEventListener('abort', onAbort);
+  }
+  // Ensure onDone is always called, even if stream exits early
+  if(!streamEnded) onDone();
 }
 
 let _archToastTimer = null;
@@ -4483,7 +4508,10 @@ async function askChat(chat, opts){
      if(pendingChunk) flushChunk();
     if(!(activeController && activeController.signal.aborted)) finish();
   }, {
-     search: opts.search, signal: activeController.signal,
+     search: opts.search,
+     deep_think: !!opts.deep_think,
+     offline_only: !!opts.offline_only,
+     signal: activeController.signal,
      onSearch: () => {
        if(orbEl){
          stopOrb(orbEl);
@@ -5484,7 +5512,7 @@ function sendReplyInChat(){
   inp.style.height = 'auto';
   document.getElementById('sendBtn2').classList.remove('active');
   openChat(currentChatId);
-  askChat(chat, { search: searchMode });
+  askChat(chat, { search: searchMode, deep_think: deepThinkMode, offline_only: offlineOnlyMode });
 }
 
 const input2 = document.getElementById('input2');
@@ -5690,13 +5718,22 @@ document.getElementById('collapseBtn').addEventListener('click', toggleSidebar);
 document.getElementById('menuBtn').addEventListener('click', toggleSidebar);
 
 /* =========================================================
-   DEEP WEB SEARCH TOGGLE
+   DEEP WEB SEARCH & DEEP THINK TOGGLES
 ========================================================= */
 let searchMode = false;
+let deepThinkMode = false;
+let offlineOnlyMode = false;
 function applySearchMode(){
   document.querySelectorAll('.search-toggle-btn').forEach(b => {
     b.classList.toggle('search-on', searchMode);
     b.title = 'Deep web search: ' + (searchMode ? 'on' : 'off');
+  });
+}
+function applyDeepThinkMode(){
+  document.querySelectorAll('.deepthink-toggle-btn').forEach(b => {
+    b.classList.toggle('deepthink-on', deepThinkMode);
+    b.title = 'Deep Think: ' + (deepThinkMode ? 'on' : 'off');
+    b.setAttribute('aria-pressed', deepThinkMode ? 'true' : 'false');
   });
 }
 document.querySelectorAll('.search-toggle-btn').forEach(b => {
@@ -5705,6 +5742,14 @@ document.querySelectorAll('.search-toggle-btn').forEach(b => {
      searchMode = !searchMode;
      applySearchMode();
      try { localStorage.setItem('arch.search.v1', searchMode ? '1' : '0'); } catch(err){}
+   });
+});
+document.querySelectorAll('.deepthink-toggle-btn').forEach(b => {
+   b.addEventListener('click', (e) => {
+     e.stopPropagation();
+     deepThinkMode = !deepThinkMode;
+     applyDeepThinkMode();
+     try { localStorage.setItem('arch.deepthink.v1', deepThinkMode ? '1' : '0'); } catch(err){}
    });
 });
 
@@ -5963,7 +6008,7 @@ function startNewChatFromHome(){
   input.style.height = 'auto';
   sendBtn.classList.remove('active');
   openChat(id);
-  askChat(newChat, { search: searchMode });
+  askChat(newChat, { search: searchMode, deep_think: deepThinkMode, offline_only: offlineOnlyMode });
 }
 
 document.querySelectorAll('#view-home .chip').forEach(chip => {
@@ -6145,10 +6190,16 @@ async function loadProfile(populateForm){
         for(const o of lang.options){ if(o.value === p.language){ o.selected = true; break; } }
       }
     }
+    // Sync offline-only flag from backend config if present
+    if(typeof cfg.offline_only === 'boolean'){
+      offlineOnlyMode = cfg.offline_only;
+      try { localStorage.setItem('arch.offline.v1', offlineOnlyMode ? '1' : '0'); } catch(err){}
+      const swOff = document.getElementById('swOfflineOnly');
+      if(swOff){ swOff.classList.toggle('on', offlineOnlyMode); swOff.setAttribute('aria-checked', offlineOnlyMode); }
+    }
     // Load persona
     loadPersonaUI(p.persona || '');
-    // Load skills + memory
-    loadSkills();
+    // Load memory
     loadMemory();
     // Apply language translation and refresh greeting with the loaded nickname
       applyLanguage(currentLang);
@@ -6251,80 +6302,6 @@ function loadPersonaUI(persona) {
   });
 }
 
-/* ===================== SKILLS / MCPs ===================== */
-const skillList = document.getElementById('skillList');
-const skillUrlInput = document.getElementById('skillUrlInput');
-const skillInstallBtn = document.getElementById('skillInstallBtn');
-const skillStatus = document.getElementById('skillStatus');
-let installedSkills = [];
-
-async function loadSkills() {
-  try {
-    const r = await apiFetch('/api/skills');
-    if (!r.ok) return;
-    const data = await r.json();
-    installedSkills = data.skills || [];
-    renderSkills();
-  } catch(e) {}
-}
-
-function renderSkills() {
-  if (!installedSkills.length) {
-    skillList.innerHTML = '<div class="skills-empty">No skills installed yet.</div>';
-    return;
-  }
-  skillList.innerHTML = '';
-  for (const s of installedSkills) {
-    const item = document.createElement('div');
-    item.className = 'skill-item';
-    item.innerHTML = `
-      <div class="skill-item-name" title="${esc(s.name)}">${esc(s.name)}</div>
-      <div class="skill-item-desc" title="${esc(s.description || '')}">${esc(s.description || 'skill')}</div>
-      <div class="skill-toggle ${s.enabled ? 'on' : ''}" data-id="${esc(s.id)}"></div>
-      <button class="skill-remove" data-id="${esc(s.id)}" title="Remove">&times;</button>
-    `;
-    item.querySelector('.skill-toggle').addEventListener('click', async function() {
-      const id = this.dataset.id;
-      const enable = !this.classList.contains('on');
-      this.classList.toggle('on', enable);
-      await postApi('/api/skills/toggle', { id, enabled: enable });
-    });
-    item.querySelector('.skill-remove').addEventListener('click', async function() {
-      const id = this.dataset.id;
-      item.style.opacity = '0.3';
-      item.style.pointerEvents = 'none';
-      await postApi('/api/skills/remove', { id });
-      installedSkills = installedSkills.filter(s => s.id !== id);
-      renderSkills();
-    });
-    skillList.appendChild(item);
-  }
-}
-
-skillInstallBtn.addEventListener('click', async () => {
-  const url = skillUrlInput.value.trim();
-  if (!url) return;
-  skillInstallBtn.disabled = true;
-  skillInstallBtn.textContent = 'Installing...';
-  skillStatus.textContent = 'Cloning and installing dependencies...';
-  try {
-    const r = await postApi('/api/skills/install', { url });
-    if (r && r.ok) {
-      const data = await r.json();
-      if (data.error) { skillStatus.textContent = 'Error: ' + data.error; }
-      else {
-        skillStatus.textContent = 'Installed: ' + (data.name || url);
-        skillUrlInput.value = '';
-        await loadSkills();
-      }
-    } else {
-      skillStatus.textContent = 'Install failed (status ' + (r ? r.status : '?') + ')';
-    }
-  } catch(e) { skillStatus.textContent = 'Install failed: ' + e.message; }
-  skillInstallBtn.disabled = false;
-  skillInstallBtn.textContent = 'Install';
-});
-
 /* ===================== MEMORY ===================== */
 const memoryList = document.getElementById('memoryList');
 const memoryInput = document.getElementById('memoryInput');
@@ -6423,6 +6400,9 @@ loadChats();  // async — fetches from backend and renders when ready
    try {
       searchMode = localStorage.getItem('arch.search.v1') === '1';
       applySearchMode();
+      deepThinkMode = localStorage.getItem('arch.deepthink.v1') === '1';
+      applyDeepThinkMode();
+      offlineOnlyMode = localStorage.getItem('arch.offline.v1') === '1';
    } catch(e){}
     loadProfile(false);
    })();
@@ -6536,13 +6516,14 @@ function put(k,v){try{ls.setItem(k,v)}catch(e){}}
 document.querySelectorAll('.set-tab').forEach(function(t){t.addEventListener('click',function(){
 document.querySelectorAll('.set-tab').forEach(function(x){x.classList.toggle('active',x===t)});
 document.querySelectorAll('.set-pane').forEach(function(p){p.classList.toggle('active',p.dataset.pane===t.dataset.pane)});});});
-var auto=$('swAutoClose'),red=$('swReduce');
-function setSw(el,on){el.classList.toggle('on',on);el.setAttribute('aria-checked',on)}
+var auto=$('swAutoClose'),red=$('swReduce'),offSw=$('swOfflineOnly');
+function setSw(el,on){if(!el)return;el.classList.toggle('on',on);el.setAttribute('aria-checked',on)}
 var autoOn=get('arch.ui.autoclose','1')==='1',redOn=get('arch.ui.reduce','0')==='1';
-setSw(auto,autoOn);setSw(red,redOn);document.documentElement.classList.toggle('reduce-motion',redOn);
-function bindSw(el,fn){el.addEventListener('click',fn);el.addEventListener('keydown',function(e){if(e.key===' '||e.key==='Enter'){e.preventDefault();fn()}})}
+setSw(auto,autoOn);setSw(red,redOn);setSw(offSw,!!offlineOnlyMode);document.documentElement.classList.toggle('reduce-motion',redOn);
+function bindSw(el,fn){if(!el)return;el.addEventListener('click',fn);el.addEventListener('keydown',function(e){if(e.key===' '||e.key==='Enter'){e.preventDefault();fn()}})}
 bindSw(auto,function(){autoOn=!autoOn;setSw(auto,autoOn);put('arch.ui.autoclose',autoOn?'1':'0')});
 bindSw(red,function(){redOn=!redOn;setSw(red,redOn);put('arch.ui.reduce',redOn?'1':'0');document.documentElement.classList.toggle('reduce-motion',redOn)});
+bindSw(offSw,function(){offlineOnlyMode=!offlineOnlyMode;setSw(offSw,offlineOnlyMode);put('arch.offline.v1',offlineOnlyMode?'1':'0');postApi('/api/offline-mode',{offline_only:offlineOnlyMode})});
 var seg=$('segTheme'),root=document.documentElement;
 function syncSeg(){var cur=root.getAttribute('data-theme')==='light'?'light':'dark';seg.querySelectorAll('button').forEach(function(b){b.classList.toggle('on',b.dataset.t===cur)})}
 syncSeg();new MutationObserver(syncSeg).observe(root,{attributes:true,attributeFilter:['data-theme']});

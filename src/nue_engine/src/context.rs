@@ -200,6 +200,9 @@ fn news_for(topic: &str) -> Vec<String> {
         "https://news.google.com/rss/search?q={}&hl=en-US&gl=US&ceid=US:en",
         urlencode(topic)
     );
+    if crate::net::check_egress(&url, false).is_err() {
+        return Vec::new();
+    }
     let body = match crate::net::client()
         .get(&url)
         .timeout(std::time::Duration::from_secs(4))
@@ -248,6 +251,9 @@ fn encyclopedia(topic: &str) -> Option<String> {
         "https://api.duckduckgo.com/?q={}&format=json&no_html=1&skip_disambig=1",
         urlencode(topic)
     );
+    if crate::net::check_egress(&url, false).is_err() {
+        return None;
+    }
     let resp = crate::net::client()
         .get(&url)
         .timeout(std::time::Duration::from_secs(3))

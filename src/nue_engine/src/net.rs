@@ -24,12 +24,112 @@
 
 use serde_json::json;
 use std::ffi::c_void;
+use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono;
+
+/// Global config-driven offline-only flag (synced from Config.json or UI toggle).
+static CONFIG_OFFLINE_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// Typed error returned when the central Offline Zero-Egress Gate blocks an
+/// outbound network call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EgressError {
+    pub target: String,
+    pub reason: &'static str,
+}
+
+impl fmt::Display for EgressError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Offline mode active (zero-egress gate): blocked outbound request to '{}' ({}).",
+            self.target, self.reason
+        )
+    }
+}
+
+impl std::error::Error for EgressError {}
+
+/// Return true when `NEXUS_FORCE_OFFLINE` is set to a truthy value.
+pub fn is_force_offline_env() -> bool {
+    std::env::var("NEXUS_FORCE_OFFLINE")
+        .map(|v| {
+            let t = v.trim();
+            t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("on")
+        })
+        .unwrap_or(false)
+}
+
+/// Update the process-wide config `offline_only` flag.
+pub fn set_config_offline_only(enabled: bool) {
+    CONFIG_OFFLINE_ONLY.store(enabled, Ordering::SeqCst);
+}
+
+/// Read the process-wide config `offline_only` flag.
+pub fn is_config_offline_only() -> bool {
+    CONFIG_OFFLINE_ONLY.load(Ordering::SeqCst)
+}
+
+/// Return true if any offline-only gate (env var, config, or per-request flag) is active.
+pub fn is_offline_only(request_offline_only: bool) -> bool {
+    request_offline_only || is_force_offline_env() || is_config_offline_only()
+}
+
+/// Return true if `url_or_host` targets a local loopback address (allowed in offline mode).
+pub fn is_loopback_target(url_or_host: &str) -> bool {
+    let trimmed = url_or_host.trim().to_ascii_lowercase();
+    let without_scheme = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or(&trimmed);
+    let authority = without_scheme.split('/').next().unwrap_or("");
+    let host = if authority.starts_with('[') {
+        authority
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+/// Central Offline Zero-Egress Gate.
+///
+/// Every outbound HTTP call (online LLM, web search, live news/DDG, gateway probes)
+/// must pass through this check. Loopback targets (`127.0.0.1`, `localhost`, `::1`)
+/// are always permitted so local Ollama / sidecar / TTS runtimes continue to work.
+pub fn check_egress(target: &str, request_offline_only: bool) -> Result<(), EgressError> {
+    if is_loopback_target(target) {
+        return Ok(());
+    }
+    if is_force_offline_env() {
+        return Err(EgressError {
+            target: target.to_string(),
+            reason: "NEXUS_FORCE_OFFLINE=1",
+        });
+    }
+    if is_config_offline_only() {
+        return Err(EgressError {
+            target: target.to_string(),
+            reason: "config offline_only=true",
+        });
+    }
+    if request_offline_only {
+        return Err(EgressError {
+            target: target.to_string(),
+            reason: "request offline_only=true",
+        });
+    }
+    Ok(())
+}
 
 type BOOL = i32;
 type DWORD = u32;
@@ -522,5 +622,55 @@ mod tests {
         assert_eq!(t1.len(), 64);
         assert!(t1.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(t1, t2);
+    }
+
+    #[test]
+    fn egress_gate_blocks_external_and_allows_loopback() {
+        let _guard = match ENV_LOCK.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let prev_env = std::env::var("NEXUS_FORCE_OFFLINE").ok();
+        let prev_cfg = is_config_offline_only();
+
+        struct RestoreEgress(Option<String>, bool);
+        impl Drop for RestoreEgress {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(v) => std::env::set_var("NEXUS_FORCE_OFFLINE", v),
+                    None => std::env::remove_var("NEXUS_FORCE_OFFLINE"),
+                }
+                set_config_offline_only(self.1);
+            }
+        }
+        let _restore = RestoreEgress(prev_env, prev_cfg);
+
+        std::env::remove_var("NEXUS_FORCE_OFFLINE");
+        set_config_offline_only(false);
+
+        // Allowed when online
+        assert!(check_egress("https://ai-gateway.kilo.ai/v1/chat/completions", false).is_ok());
+        assert!(check_egress("https://news.google.com/rss/search?q=test", false).is_ok());
+
+        // Request-level offline_only blocks external hosts, allows loopback
+        let err = check_egress("https://ai-gateway.kilo.ai/v1/chat/completions", true).unwrap_err();
+        assert_eq!(err.reason, "request offline_only=true");
+        assert!(err.to_string().contains("zero-egress gate"));
+        assert!(check_egress("http://127.0.0.1:53773/api/chat", true).is_ok());
+        assert!(check_egress("http://localhost:11435/v1/chat/completions", true).is_ok());
+        assert!(check_egress("http://[::1]:9332/api/health", true).is_ok());
+
+        // Config-level offline_only blocks external hosts
+        set_config_offline_only(true);
+        let err_cfg = check_egress("https://api.duckduckgo.com/?q=test", false).unwrap_err();
+        assert_eq!(err_cfg.reason, "config offline_only=true");
+        assert!(check_egress("http://127.0.0.1:53773/api/chat", false).is_ok());
+        set_config_offline_only(false);
+
+        // Env-level NEXUS_FORCE_OFFLINE=1 blocks external hosts
+        std::env::set_var("NEXUS_FORCE_OFFLINE", "1");
+        let err_env = check_egress("https://ai-gateway.kilo.ai/v1/chat/completions", false).unwrap_err();
+        assert_eq!(err_env.reason, "NEXUS_FORCE_OFFLINE=1");
+        assert!(check_egress("http://127.0.0.1:53773/api/chat", false).is_ok());
     }
 }

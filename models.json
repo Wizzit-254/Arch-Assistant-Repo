@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "hardware_tiers": [
+    {
+      "tier": 0,
+      "name": "Tier 0 (Compact / Entry)",
+      "ram_mb_max": 10240,
+      "gpu_profile": "iGPU or CPU-only",
+      "recommended_local_models": ["luna-5.3", "mushy-4.6", "wun-lite"],
+      "answer_policy": "compact",
+      "default_context_size": 2048,
+      "deep_think_max_tokens": 1536,
+      "deep_think_disclosure": "Running Deep Think on Tier 0 local hardware (<=10 GB RAM / compact local model). Reasoning depth is bounded to keep responses fast and stable."
+    },
+    {
+      "tier": 1,
+      "name": "Tier 1 (Mainstream)",
+      "ram_mb_min": 10241,
+      "ram_mb_max": 24576,
+      "gpu_profile": "11-24 GB RAM or modest dGPU",
+      "recommended_local_models": ["luna-5.3", "mushy-4.6", "wun-3.8"],
+      "answer_policy": "standard",
+      "default_context_size": 4096,
+      "deep_think_max_tokens": 2560,
+      "deep_think_disclosure": null
+    },
+    {
+      "tier": 2,
+      "name": "Tier 2 (High-Memory / Workstation)",
+      "ram_mb_min": 24577,
+      "gpu_profile": ">24 GB RAM or 16 GB+ VRAM dGPU",
+      "recommended_local_models": ["wun-3.8", "luna-5.3", "mushy-4.6"],
+      "answer_policy": "standard",
+      "default_context_size": 6144,
+      "deep_think_max_tokens": 4096,
+      "deep_think_disclosure": null
+    }
+  ],
+  "local_models": [
+    {
+      "id": "luna-5.3",
+      "ollama_name": "luna",
+      "display_name": "Terra 5.3",
+      "base_model": "dolphin-phi:2.7b-v2.6-q4_K_S",
+      "parameter_count": "2.7B",
+      "size_bytes": 1615570208,
+      "quantisation": "Q4_K_S",
+      "context_size": 4096,
+      "min_tier": 0,
+      "licence": "MIT",
+      "runtime": "ollama (llama.cpp)",
+      "sha256": "dd009d3f5ed2737980316ea570bfe16b04670ba70b53785fd2b20a4ebe63d2cd"
+    },
+    {
+      "id": "mushy-4.6",
+      "ollama_name": "mushy",
+      "display_name": "Chen Instruct 3",
+      "base_model": "dolphin-phi:2.7b-v2.6-q4_K_S",
+      "parameter_count": "2.7B",
+      "size_bytes": 1615570208,
+      "quantisation": "Q4_K_S",
+      "context_size": 4096,
+      "min_tier": 0,
+      "licence": "MIT",
+      "runtime": "ollama (llama.cpp)",
+      "sha256": "dd009d3f5ed2737980316ea570bfe16b04670ba70b53785fd2b20a4ebe63d2cd"
+    },
+    {
+      "id": "wun-3.8",
+      "ollama_name": "wun",
+      "display_name": "Fable 5.1",
+      "base_model": "dolphin-mistral:7b-v2.8-q4_K_S",
+      "parameter_count": "7B",
+      "size_bytes": 4140385408,
+      "quantisation": "Q4_K_S",
+      "context_size": 2048,
+      "min_tier": 1,
+      "licence": "Apache-2.0",
+      "runtime": "ollama (llama.cpp)",
+      "sha256": "a875e0f1f82b3d6d895d93ad839cb65458877d02a3c097410466d78ae2b1cd93"
+    },
+    {
+      "id": "wun-lite",
+      "ollama_name": "wun-lite",
+      "display_name": "Fable 5.1 (Lite)",
+      "base_model": "dolphin-phi:2.7b-v2.6-q4_K_S",
+      "parameter_count": "2.7B",
+      "size_bytes": 1615570208,
+      "quantisation": "Q4_K_S",
+      "context_size": 2048,
+      "min_tier": 0,
+      "licence": "MIT",
+      "runtime": "ollama (llama.cpp)",
+      "sha256": "dd009d3f5ed2737980316ea570bfe16b04670ba70b53785fd2b20a4ebe63d2cd"
+    }
+  ],
+  "online_models": [
+    {
+      "id": "online-nemotron",
+      "gateway_model": "nvidia/nemotron-3.5-super-vl:free",
+      "display_name": "Online (Nemotron)",
+      "provider": "kilo-gateway",
+      "context_size": 32768,
+      "max_tokens_normal": 4096,
+      "max_tokens_deep_think": 8192,
+      "supports_streaming": true,
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_deep_think": true,
+      "deep_think_reasoning_effort": "high"
+    }
+  ]
+}

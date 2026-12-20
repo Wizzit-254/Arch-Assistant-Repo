@@ -1,7 +1,6 @@
 //! OpenAI compatible chat passthrough: vision routing, tool calls and streaming.
 
 use serde_json::{json, Value};
-use std::env;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
@@ -195,22 +194,55 @@ pub fn handle_openai_passthrough(
         .to_string();
     let messages = payload.get("messages").cloned().unwrap_or_else(|| json!([]));
     let force_local = payload.get("force_local").and_then(|v| v.as_bool()).unwrap_or(false);
-    let forced_offline = env::var("NEXUS_FORCE_OFFLINE")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
-        .unwrap_or(false);
+    let deep_think = payload.get("deep_think").and_then(|v| v.as_bool()).unwrap_or(false);
+    let req_offline_only = payload.get("offline_only").and_then(|v| v.as_bool()).unwrap_or(false);
+    let offline_only = crate::net::is_offline_only(req_offline_only);
 
-    // 1. Online path -> Nemotron 3.5 Super VL (supports vision, tools, response_format, streaming).
-    if !force_local && !forced_offline && crate::online_reachable() && crate::net::enforce_api_budget().is_ok() {
-        let mut fwd = json!({
-            "model": crate::ONLINE_MODEL,
-            "messages": messages,
-            "max_tokens": payload.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(crate::ONLINE_MAX_TOKENS as u64).min(crate::ONLINE_MAX_TOKENS as u64),
-            "temperature": payload.get("temperature").and_then(|v| v.as_f64()).unwrap_or(0.3),
-            "stream": want_stream,
-            "reasoning": {"effort": "low"},
-            "chat_template_kwargs": {"enable_thinking": false},
-        });
+    // If caller explicitly targeted an online-only model while the Offline Zero-Egress Gate
+    // is active, return a clear typed offline-mode error instead of silently calling online.
+    if offline_only && crate::is_online_model(&requested_model) {
+        let err_msg = crate::net::check_egress(crate::online_url(), req_offline_only)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "Offline mode is active (zero-egress gate): online model requests are blocked.".to_string());
+        if want_stream {
+            let _ = crate::sse_head(stream, cors_origin);
+            openai_sse_write(stream, &requested_model, &err_msg, None);
+        } else {
+            let err_doc = json!({
+                "error": {
+                    "type": "offline_mode_blocked",
+                    "code": "egress_blocked",
+                    "message": err_msg
+                }
+            });
+            let body = serde_json::to_vec(&err_doc).unwrap_or_default();
+            crate::write_simple_response(stream, 503, "Service Unavailable", "application/json", &body, cors_origin);
+        }
+        return;
+    }
+
+    // 1. Online path -> Nemotron 3.5 Super VL (supports vision, tools, response_format, streaming, deep_think).
+    if !force_local
+        && !offline_only
+        && crate::net::check_egress(crate::online_url(), req_offline_only).is_ok()
+        && crate::online_reachable()
+        && crate::net::enforce_api_budget().is_ok()
+    {
+        let requested_max = payload
+            .get("max_tokens")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32)
+            .unwrap_or(if deep_think {
+                crate::ONLINE_DEEP_THINK_MAX_TOKENS
+            } else {
+                crate::ONLINE_MAX_TOKENS
+            });
+        let mut fwd = crate::build_online_payload(&messages, requested_max, deep_think, want_stream);
         if let Some(obj) = fwd.as_object_mut() {
+            if let Some(temp) = payload.get("temperature").and_then(|v| v.as_f64()) {
+                obj.insert("temperature".into(), json!(temp));
+            }
             for k in ["tools", "tool_choice", "response_format", "top_p", "stop"] {
                 if let Some(v) = payload.get(k) {
                     if !v.is_null() {
@@ -219,9 +251,10 @@ pub fn handle_openai_passthrough(
                 }
             }
         }
+        let timeout_secs = if deep_think { 180 } else { 120 };
         if let Ok(mut resp) = crate::net::client()
             .post(crate::online_url())
-            .timeout(Duration::from_secs(120))
+            .timeout(Duration::from_secs(timeout_secs))
             .header("Content-Type", "application/json")
             .header("Accept", if want_stream { "text/event-stream" } else { "application/json" })
             .json(&fwd)
@@ -306,6 +339,10 @@ pub fn handle_openai_passthrough(
         .unwrap_or(false);
     let mut flat = flatten_messages_text_only(&messages);
 
+    if deep_think {
+        flat.insert(0, json!({"role": "system", "content": crate::DEEP_THINK_DIRECTIVE}));
+    }
+
     if !tools_arr.is_empty() {
         let brief_tools: Vec<String> = tools_arr
             .iter()
@@ -331,17 +368,27 @@ pub fn handle_openai_passthrough(
         _ => "luna",
     };
     let temp = payload.get("temperature").and_then(|v| v.as_f64()).unwrap_or(0.2);
-    let reply = crate::ollama_chat_json_mode(persona_name, &Value::Array(flat.clone()), temp, wants_json, 180)
-        .or_else(|| crate::sidecar_chat(&Value::Array(flat), persona_name, temp, ""))
-        .unwrap_or_else(|| {
-            if wants_json {
-                "{}".to_string()
-            } else {
-                "I could not reach a local or online model right now.".to_string()
-            }
-        });
+    let reply = crate::ollama_chat_json_mode_opts(
+        persona_name,
+        &Value::Array(flat.clone()),
+        temp,
+        wants_json,
+        180,
+        deep_think,
+    )
+    .or_else(|| crate::sidecar_chat(&Value::Array(flat), persona_name, temp, ""))
+    .unwrap_or_else(|| {
+        if wants_json {
+            "{}".to_string()
+        } else {
+            "I could not reach a local or online model right now.".to_string()
+        }
+    });
 
-    let clean = crate::strip_thinking(&reply);
+    let mut clean = crate::strip_thinking(&reply);
+    if deep_think && !wants_json && crate::detected_hardware_tier() == 0 {
+        clean = format!("{}{clean}", crate::TIER0_DEEP_THINK_DISCLOSURE);
+    }
     let extracted_tc = if !tools_arr.is_empty() {
         try_extract_openai_tool_calls(&clean, &tools_arr)
     } else {

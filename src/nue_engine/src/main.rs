@@ -34,14 +34,82 @@ use std::time::{Duration, Instant};
 
 mod mathfix;
 
-/// Return true when offline mode is explicitly forced via `NEXUS_FORCE_OFFLINE`.
+/// Return true when offline mode is explicitly forced via `NEXUS_FORCE_OFFLINE`
+/// or config `offline_only`.
 fn is_forced_offline() -> bool {
-    env::var("NEXUS_FORCE_OFFLINE")
-        .map(|v| {
-            let t = v.trim();
-            t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("on")
-        })
-        .unwrap_or(false)
+    net::is_offline_only(false)
+}
+
+/// Embedded canonical answer policy (`prompts/answer-policy.md`).
+const EMBEDDED_ANSWER_POLICY: &str = include_str!("../../../prompts/answer-policy.md");
+
+/// Structured Deep Think directive (never leaks hidden chain-of-thought).
+pub(crate) const DEEP_THINK_DIRECTIVE: &str = "Deep Think mode: Internally plan your approach, critique your draft for logic errors, edge cases, and missing steps, then revise before answering. Output ONLY the final, polished answer - never expose raw chain-of-thought or <think> tags.";
+
+/// Honest disclosure prepended when Deep Think runs on Tier 0 local hardware.
+pub(crate) const TIER0_DEEP_THINK_DISCLOSURE: &str = "> *Note: Deep Think is running locally on Tier 0 hardware (<=10 GB RAM), so reasoning depth is bounded for speed and stability.*\n\n";
+
+/// Extract either the compact or standard policy section from `prompts/answer-policy.md`.
+pub(crate) fn extract_policy_section(doc: &str, compact: bool) -> String {
+    let (start_tag, end_tag) = if compact {
+        ("<!-- SECTION:COMPACT -->", "<!-- END:COMPACT -->")
+    } else {
+        ("<!-- SECTION:STANDARD -->", "<!-- END:STANDARD -->")
+    };
+    if let Some(s) = doc.find(start_tag) {
+        let after = &doc[s + start_tag.len()..];
+        if let Some(e) = after.find(end_tag) {
+            return after[..e].trim().to_string();
+        }
+    }
+    doc.trim().to_string()
+}
+
+/// Load the canonical answer policy (preferring on-disk `prompts/answer-policy.md`
+/// when present, falling back to the compile-time embedded copy).
+pub(crate) fn answer_policy_text(compact: bool) -> String {
+    let disk_path = app_root().join("prompts").join("answer-policy.md");
+    if let Ok(raw) = fs::read_to_string(&disk_path) {
+        let extracted = extract_policy_section(&raw, compact);
+        if !extracted.is_empty() {
+            return extracted;
+        }
+    }
+    extract_policy_section(EMBEDDED_ANSWER_POLICY, compact)
+}
+
+/// Pure hardware tier classifier:
+/// - Tier 0: <= 10 GB RAM (10240 MB) and no dedicated GPU >= 6 GB VRAM
+/// - Tier 1: 11-24 GB RAM (10241..=24576 MB) or modest dGPU (6-15 GB VRAM)
+/// - Tier 2: > 24 GB RAM (>24576 MB) or 16 GB+ VRAM dGPU
+pub(crate) fn classify_hardware_tier(total_ram_mb: u64, vram_mb: Option<u64>) -> u8 {
+    if total_ram_mb > 24_576 || vram_mb.unwrap_or(0) >= 16_384 {
+        2
+    } else if total_ram_mb > 10_240 || vram_mb.unwrap_or(0) >= 6_144 {
+        1
+    } else {
+        0
+    }
+}
+
+pub(crate) fn hardware_tier_label(tier: u8) -> &'static str {
+    match tier {
+        2 => "Tier 2 (High-Memory / Workstation)",
+        1 => "Tier 1 (Mainstream)",
+        _ => "Tier 0 (Compact / Entry)",
+    }
+}
+
+pub(crate) fn deep_think_predict_for_tier(tier: u8) -> u32 {
+    match tier {
+        2 => 4096,
+        1 => 2560,
+        _ => 1536,
+    }
+}
+
+pub(crate) fn detected_hardware_tier() -> u8 {
+    classify_hardware_tier(total_ram_mb(), None)
 }
 
 /// Replace the text of the latest `user` message (preserving any image parts on multimodal messages).
@@ -231,6 +299,61 @@ mod tests {
         assert!(sb.starts_with(&expected_prefix));
         assert!(sa.ends_with("LIVE_A"));
         assert!(sb.ends_with("LIVE_B"));
+    }
+
+    #[test]
+    fn hardware_tier_classification_matches_spec() {
+        // Tier 0: <= 10 GB RAM (10240 MB) and iGPU / no dGPU
+        assert_eq!(classify_hardware_tier(8192, None), 0);
+        assert_eq!(classify_hardware_tier(10240, Some(2048)), 0);
+        // Tier 1: 11-24 GB RAM or modest dGPU (6-15 GB VRAM)
+        assert_eq!(classify_hardware_tier(10241, None), 1);
+        assert_eq!(classify_hardware_tier(16384, None), 1);
+        assert_eq!(classify_hardware_tier(24576, None), 1);
+        assert_eq!(classify_hardware_tier(8192, Some(8192)), 1);
+        // Tier 2: > 24 GB RAM or 16 GB+ VRAM dGPU
+        assert_eq!(classify_hardware_tier(24577, None), 2);
+        assert_eq!(classify_hardware_tier(32768, None), 2);
+        assert_eq!(classify_hardware_tier(16384, Some(16384)), 2);
+
+        assert_eq!(deep_think_predict_for_tier(0), 1536);
+        assert_eq!(deep_think_predict_for_tier(1), 2560);
+        assert_eq!(deep_think_predict_for_tier(2), 4096);
+    }
+
+    #[test]
+    fn answer_policy_extracts_standard_and_compact_sections() {
+        let std_pol = extract_policy_section(EMBEDDED_ANSWER_POLICY, false);
+        let cmp_pol = extract_policy_section(EMBEDDED_ANSWER_POLICY, true);
+        assert!(std_pol.contains("Direct answer first"));
+        assert!(std_pol.contains("Honest uncertainty"));
+        assert!(cmp_pol.contains("Answer Policy (Compact)"));
+        assert!(cmp_pol.len() < std_pol.len());
+    }
+
+    #[test]
+    fn deep_think_payload_sets_high_effort_budget_and_directive() {
+        let msgs = json!([
+            {"role": "system", "content": "BASE_SYS"},
+            {"role": "user", "content": "Design a distributed rate limiter."}
+        ]);
+        let normal = build_online_payload(&msgs, ONLINE_MAX_TOKENS, false, true);
+        assert_eq!(normal["reasoning"]["effort"], "low");
+        assert_eq!(normal["max_tokens"], ONLINE_MAX_TOKENS);
+        assert_eq!(normal["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(normal["stream"], true);
+
+        let deep = build_online_payload(&msgs, ONLINE_MAX_TOKENS, true, true);
+        assert_eq!(deep["reasoning"]["effort"], "high");
+        assert_eq!(deep["max_tokens"], ONLINE_DEEP_THINK_MAX_TOKENS);
+        assert_eq!(deep["chat_template_kwargs"]["enable_thinking"], true);
+        let sys_content = deep["messages"][0]["content"].as_str().unwrap();
+        assert!(sys_content.contains("BASE_SYS"));
+        assert!(sys_content.contains("Deep Think mode:"));
+        assert!(sys_content.contains("plan"));
+        assert!(sys_content.contains("critique"));
+        assert!(sys_content.contains("revise"));
+        assert_eq!(deep["messages"].as_array().unwrap().last().unwrap()["content"], "Design a distributed rate limiter.");
     }
 }
 
@@ -716,6 +839,10 @@ const ONLINE_MODEL: &str = "nvidia/nemotron-3.5-super-vl:free";
 /// Token budget for one online answer. Nemotron spends a lot of budget on
 /// reasoning, so this has to be generous or long answers come back empty.
 const ONLINE_MAX_TOKENS: u32 = 4096;
+/// Higher safe token budget for Online Deep Think (`reasoning.effort: "high"`).
+pub(crate) const ONLINE_DEEP_THINK_MAX_TOKENS: u32 = 8192;
+/// Safe context budget for online requests (below 32K context window).
+pub(crate) const ONLINE_CONTEXT_BUDGET: u32 = 28_672;
 
 // ── Model personas (Terra 5.3 / Chen Instruct 3 / Fable 5.1 / Online) ──────
 //
@@ -1553,6 +1680,9 @@ static ONLINE_PROBING: AtomicBool = AtomicBool::new(false);
 /// Non-blocking cached reachability (triggers a background refresh if stale).
 /// Used by /api/health and /api/config so UI startup never blocks on DNS/TCP.
 fn online_cached() -> bool {
+    if net::is_offline_only(false) {
+        return false;
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -1570,6 +1700,9 @@ fn online_cached() -> bool {
 }
 
 fn probe_online_now() -> bool {
+    if net::check_egress(online_host(), false).is_err() {
+        return false;
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -1625,6 +1758,9 @@ fn probe_online_now() -> bool {
 /// a chat does not pay for it on every message. When already known offline,
 /// returns immediately and refreshes asynchronously so offline mode never stalls.
 fn online_reachable() -> bool {
+    if net::is_offline_only(false) {
+        return false;
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -1873,15 +2009,26 @@ fn profile_dynamic_note() -> String {
     fresh
 }
 
-/// The persona, static grounding prefix (KV-cache friendly), dynamic profile/skills/memory,
-/// and live notes LAST.
-fn with_persona_and_context(
+/// The persona, static grounding prefix (KV-cache friendly), canonical answer policy,
+/// dynamic profile/skills/memory, optional Deep Think directive, and live notes LAST.
+fn with_persona_and_context_opts(
     messages: &serde_json::Value,
     model: &str,
     live: &str,
+    compact_policy: bool,
+    deep_think: bool,
 ) -> serde_json::Value {
     let (_slot, persona) = persona_for_model(model);
-    let mut system = format!("{persona} {AUTHOR_LINE}\n\n{}", context::grounding_note());
+    let policy = answer_policy_text(compact_policy);
+    let mut system = format!(
+        "{persona} {AUTHOR_LINE}\n\n{policy}\n\n{}",
+        context::grounding_note()
+    );
+
+    if deep_think {
+        system.push_str("\n\n");
+        system.push_str(DEEP_THINK_DIRECTIVE);
+    }
 
     let prof_note = profile_dynamic_note();
     if !prof_note.is_empty() {
@@ -1916,17 +2063,97 @@ fn with_persona_and_context(
     json!(out)
 }
 
-fn online_chat(messages: &serde_json::Value, max_tokens: u32) -> Result<String, String> {
-    online_chat_timed(messages, max_tokens, 75)
+fn with_persona_and_context(
+    messages: &serde_json::Value,
+    model: &str,
+    live: &str,
+) -> serde_json::Value {
+    with_persona_and_context_opts(messages, model, live, false, false)
 }
 
-/// The online brain with a hard time limit, so a slow gateway can never make
-/// a request hang past what the caller can wait for.
+/// Inject the Deep Think system directive into an existing message array without
+/// duplicating it if already present.
+pub(crate) fn with_deep_think_messages(messages: &serde_json::Value) -> serde_json::Value {
+    let mut arr = messages.as_array().cloned().unwrap_or_default();
+    let already = arr.iter().any(|m| {
+        m.get("role").and_then(|r| r.as_str()) == Some("system")
+            && m.get("content")
+                .and_then(|c| c.as_str())
+                .map(|s| s.contains("Deep Think mode:"))
+                .unwrap_or(false)
+    });
+    if !already {
+        if let Some(first) = arr.first_mut() {
+            if first.get("role").and_then(|r| r.as_str()) == Some("system") {
+                if let Some(existing) = first.get("content").and_then(|c| c.as_str()) {
+                    let combined = format!("{existing}\n\n{DEEP_THINK_DIRECTIVE}");
+                    first["content"] = json!(combined);
+                    return serde_json::Value::Array(arr);
+                }
+            }
+        }
+        arr.insert(0, json!({"role": "system", "content": DEEP_THINK_DIRECTIVE}));
+    }
+    serde_json::Value::Array(arr)
+}
+
+/// Build the JSON payload sent to the online gateway, applying safe context
+/// trimming, token budgets, and Deep Think reasoning parameters.
+pub(crate) fn build_online_payload(
+    messages: &serde_json::Value,
+    max_tokens: u32,
+    deep_think: bool,
+    stream: bool,
+) -> serde_json::Value {
+    let effective_msgs = if deep_think {
+        with_deep_think_messages(messages)
+    } else {
+        messages.clone()
+    };
+    let raw_slice = effective_msgs.as_array().map(|v| v.as_slice()).unwrap_or(&[]);
+    let trimmed = trim_messages_to_budget(raw_slice, ONLINE_CONTEXT_BUDGET);
+    let effective_max_tokens = if deep_think {
+        max_tokens.max(ONLINE_DEEP_THINK_MAX_TOKENS)
+    } else {
+        max_tokens.min(ONLINE_DEEP_THINK_MAX_TOKENS)
+    };
+    let mut body = json!({
+        "model": ONLINE_MODEL,
+        "messages": trimmed,
+        "max_tokens": effective_max_tokens,
+        "temperature": if deep_think { 0.4 } else { 0.6 },
+        "top_p": 0.9,
+        "reasoning": {"effort": if deep_think { "high" } else { "low" }},
+        "chat_template_kwargs": {"enable_thinking": deep_think},
+    });
+    if stream {
+        body["stream"] = json!(true);
+    }
+    body
+}
+
+fn online_chat(messages: &serde_json::Value, max_tokens: u32) -> Result<String, String> {
+    online_chat_timed_opts(messages, max_tokens, 75, false, false)
+}
+
 fn online_chat_timed(
     messages: &serde_json::Value,
     max_tokens: u32,
     secs: u64,
 ) -> Result<String, String> {
+    online_chat_timed_opts(messages, max_tokens, secs, false, false)
+}
+
+/// The online brain with a hard time limit, zero-egress gate, and Deep Think support.
+fn online_chat_timed_opts(
+    messages: &serde_json::Value,
+    max_tokens: u32,
+    secs: u64,
+    deep_think: bool,
+    offline_only: bool,
+) -> Result<String, String> {
+    // Central Offline Zero-Egress Gate.
+    net::check_egress(online_url(), offline_only).map_err(|e| e.to_string())?;
     // Rate limit: fair per-day budget so the shared gateway quota is not
     // burned by one user or a compromised instance.
     net::enforce_api_budget()?;
@@ -1936,16 +2163,7 @@ fn online_chat_timed(
     // so requests are made anonymously. The encrypted key stays on disk for
     // any future authenticated model.
     let client = net::client();
-
-    let body = json!({
-        "model": ONLINE_MODEL,
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": 0.7,
-        "top_p": 0.9,
-        "reasoning": {"effort": "low"},
-        "chat_template_kwargs": {"enable_thinking": false},
-    });
+    let body = build_online_payload(messages, max_tokens, deep_think, false);
 
     let resp = client.post(online_url())
         .timeout(Duration::from_secs(secs))
@@ -1963,7 +2181,16 @@ fn online_chat_timed(
     }
 
     let data: serde_json::Value = resp.json().map_err(|e| format!("online gateway sent invalid JSON: {e}"))?;
-    let text = online_answer_text(&data);
+    let text = if deep_think {
+        let content_only = online_content_only_text(&data);
+        if !content_only.trim().is_empty() {
+            strip_thinking(&content_only)
+        } else {
+            strip_thinking(&online_answer_text(&data))
+        }
+    } else {
+        online_answer_text(&data)
+    };
     if text.trim().is_empty() {
         let snippet: String = data.to_string().chars().take(300).collect();
         return Err(format!("online gateway returned an empty answer: {snippet}"));
@@ -1986,17 +2213,13 @@ fn answer_from_body(raw: &str) -> Option<String> {
     }
 }
 
-/// The answer out of a chat completion.
-///
-/// The answer comes back as plain text, as a list of parts, or - when the
-/// model spent its whole budget thinking - as the reasoning text.
-fn online_answer_text(data: &serde_json::Value) -> String {
+fn online_content_only_text(data: &serde_json::Value) -> String {
     let content = data
         .get("choices")
         .and_then(|c| c.get(0))
         .and_then(|c| c.get("message"))
         .and_then(|m| m.get("content"));
-    let text = match content {
+    match content {
         Some(serde_json::Value::String(s)) => s.clone(),
         Some(serde_json::Value::Array(parts)) => parts
             .iter()
@@ -2004,7 +2227,15 @@ fn online_answer_text(data: &serde_json::Value) -> String {
             .collect::<Vec<&str>>()
             .join(""),
         _ => String::new(),
-    };
+    }
+}
+
+/// The answer out of a chat completion.
+///
+/// The answer comes back as plain text, as a list of parts, or - when the
+/// model spent its whole budget thinking - as the reasoning text.
+fn online_answer_text(data: &serde_json::Value) -> String {
+    let text = online_content_only_text(data);
     if !text.trim().is_empty() {
         return text;
     }
@@ -2021,26 +2252,36 @@ fn online_answer_text(data: &serde_json::Value) -> String {
 }
 
 /// The online brain, word by word.
-///
-/// The gateway speaks the usual server sent events format, so the answer is
-/// handed over piece by piece while it is still being written. The reader
-/// sees the first words straight away instead of waiting for the whole
-/// answer, which is what makes the online mode feel quick.
-///
-/// When the gateway does not stream, the whole answer is fetched in one go
-/// and handed over as a single piece.
 fn online_chat_stream(
     messages: &serde_json::Value,
     max_tokens: u32,
     sink: &mut dyn FnMut(&str),
 ) -> Option<String> {
+    online_chat_stream_opts(messages, max_tokens, false, false, sink)
+}
+
+fn online_chat_stream_opts(
+    messages: &serde_json::Value,
+    max_tokens: u32,
+    deep_think: bool,
+    offline_only: bool,
+    sink: &mut dyn FnMut(&str),
+) -> Option<String> {
+    if net::check_egress(online_url(), offline_only).is_err() {
+        return None;
+    }
+    if net::enforce_api_budget().is_err() {
+        return None;
+    }
     for attempt in 0..2 {
         let mut emitted = false;
         let mut forward = |piece: &str| {
             emitted = true;
             sink(piece);
         };
-        if let Some(answer) = online_chat_stream_once(messages, max_tokens, &mut forward) {
+        if let Some(answer) =
+            online_chat_stream_once(messages, max_tokens, deep_think, offline_only, &mut forward)
+        {
             return Some(answer);
         }
         // Once words have reached the reader a retry would repeat them.
@@ -2052,7 +2293,8 @@ fn online_chat_stream(
         }
     }
     // The stream is unusable; ask for the whole answer in one go instead.
-    match online_chat_timed(messages, max_tokens, 90) {
+    let timeout = if deep_think { 180 } else { 90 };
+    match online_chat_timed_opts(messages, max_tokens, timeout, deep_think, offline_only) {
         Ok(answer) => {
             sink(&answer);
             Some(answer)
@@ -2064,8 +2306,13 @@ fn online_chat_stream(
 fn online_chat_stream_once(
     messages: &serde_json::Value,
     max_tokens: u32,
+    deep_think: bool,
+    offline_only: bool,
     sink: &mut dyn FnMut(&str),
 ) -> Option<String> {
+    if net::check_egress(online_url(), offline_only).is_err() {
+        return None;
+    }
     // Rate limit: fair per-day budget so the shared gateway quota is not
     // burned by one user or a compromised instance.
     if net::enforce_api_budget().is_err() {
@@ -2074,18 +2321,11 @@ fn online_chat_stream_once(
     // Anonymous access to the gateway is intentional here: a revoked
     // stored token makes the gateway answer 401 INVALID_TOKEN.
     let client = net::client();
-    let body = json!({
-        "model": ONLINE_MODEL,
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": 0.7,
-        "top_p": 0.9,
-        "reasoning": {"effort": "low"},
-        "chat_template_kwargs": {"enable_thinking": false},
-        "stream": true,
-    });
+    let body = build_online_payload(messages, max_tokens, deep_think, true);
+    let timeout_secs = if deep_think { 180 } else { 120 };
     let resp = client
         .post(online_url())
+        .timeout(Duration::from_secs(timeout_secs))
         .header("Content-Type", "application/json")
         .header("Accept", "text/event-stream")
         .json(&body)
@@ -2117,7 +2357,7 @@ fn online_chat_stream_once(
             raw.push_str(&line_buf);
         }
         let line = line_buf.trim();
-        if line.is_empty() {
+        if line.is_empty() || line.starts_with(':') {
             continue;
         }
         if let Some(payload) = line.strip_prefix("data:") {
@@ -2130,20 +2370,29 @@ fn online_chat_stream_once(
                 continue;
             };
             saw_event = true;
-            let piece = value
+            if value.get("error").is_some() {
+                log_debug("chat_sse: upstream SSE error event received");
+                if full.trim().is_empty() {
+                    return None;
+                }
+                break;
+            }
+            let delta = value
                 .get("choices")
                 .and_then(|c| c.get(0))
-                .and_then(|c| c.get("delta"))
-                .and_then(|d| d.get("content"))
-                .and_then(|c| c.as_str())
-                .unwrap_or("");
-            if piece.is_empty() {
+                .and_then(|c| c.get("delta"));
+            let piece_owned: String = match delta.and_then(|d| d.get("content")) {
+                Some(serde_json::Value::String(s)) => s.clone(),
+                Some(serde_json::Value::Array(parts)) => parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(""),
+                _ => String::new(),
+            };
+            if piece_owned.is_empty() {
                 // A model that spends its budget thinking sends no content.
-                if let Some(delta) = value
-                    .get("choices")
-                    .and_then(|c| c.get(0))
-                    .and_then(|c| c.get("delta"))
-                {
+                if let Some(delta) = delta {
                     for key in ["reasoning", "reasoning_content"] {
                         if let Some(r) = delta.get(key).and_then(|r| r.as_str()) {
                             reasoning.push_str(r);
@@ -2152,8 +2401,8 @@ fn online_chat_stream_once(
                 }
                 continue;
             }
-            full.push_str(piece);
-            sink(piece);
+            full.push_str(&piece_owned);
+            sink(&piece_owned);
         }
     }
     if !saw_event {
@@ -2165,7 +2414,9 @@ fn online_chat_stream_once(
         return Some(answer);
     }
     if full.trim().is_empty() {
-        if reasoning.trim().is_empty() {
+        // Never leak raw chain-of-thought in Deep Think mode if content was empty;
+        // let the caller fall back cleanly.
+        if deep_think || reasoning.trim().is_empty() {
             return None;
         }
         sink(reasoning.trim());
@@ -2186,20 +2437,20 @@ fn online_chat_stream_once(
 
 const OLLAMA_SRV_PORT: u16 = 53773;
 
-/// How much memory the machine has free, in gigabytes.
-fn free_ram_gb() -> f64 {
-    #[repr(C)]
-    struct MemoryStatusEx {
-        dw_length: u32,
-        dw_memory_load: u32,
-        ull_total_phys: u64,
-        ull_avail_phys: u64,
-        ull_total_page_file: u64,
-        ull_avail_page_file: u64,
-        ull_total_virtual: u64,
-        ull_avail_virtual: u64,
-        ull_avail_extended_virtual: u64,
-    }
+#[repr(C)]
+struct MemoryStatusEx {
+    dw_length: u32,
+    dw_memory_load: u32,
+    ull_total_phys: u64,
+    ull_avail_phys: u64,
+    ull_total_page_file: u64,
+    ull_avail_page_file: u64,
+    ull_total_virtual: u64,
+    ull_avail_virtual: u64,
+    ull_avail_extended_virtual: u64,
+}
+
+fn query_memory_status() -> Option<MemoryStatusEx> {
     #[link(name = "kernel32")]
     extern "system" {
         fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
@@ -2216,12 +2467,33 @@ fn free_ram_gb() -> f64 {
             ull_avail_virtual: 0,
             ull_avail_extended_virtual: 0,
         };
-        status.dw_length = std::mem::size_of::<MemoryStatusEx>() as u32;
         if GlobalMemoryStatusEx(&mut status) != 0 {
-            return status.ull_avail_phys as f64 / (1024.0 * 1024.0 * 1024.0);
+            Some(status)
+        } else {
+            None
         }
     }
-    0.0
+}
+
+/// How much physical RAM the machine has in total, in megabytes.
+pub(crate) fn total_ram_mb() -> u64 {
+    query_memory_status()
+        .map(|s| s.ull_total_phys / (1024 * 1024))
+        .unwrap_or(0)
+}
+
+/// How much physical RAM the machine has available, in megabytes.
+pub(crate) fn available_ram_mb() -> u64 {
+    query_memory_status()
+        .map(|s| s.ull_avail_phys / (1024 * 1024))
+        .unwrap_or(0)
+}
+
+/// How much memory the machine has free, in gigabytes.
+fn free_ram_gb() -> f64 {
+    query_memory_status()
+        .map(|s| s.ull_avail_phys as f64 / (1024.0 * 1024.0 * 1024.0))
+        .unwrap_or(0.0)
 }
 
 const OLLAMA_BATCH_SIZE: u32 = 512;
@@ -2557,6 +2829,17 @@ fn ollama_chat_json_mode(
     json_mode: bool,
     timeout_secs: u64,
 ) -> Option<String> {
+    ollama_chat_json_mode_opts(name, messages, temp, json_mode, timeout_secs, false)
+}
+
+pub(crate) fn ollama_chat_json_mode_opts(
+    name: &str,
+    messages: &serde_json::Value,
+    temp: f64,
+    json_mode: bool,
+    timeout_secs: u64,
+    deep_think: bool,
+) -> Option<String> {
     if !ollama_has_model(name) {
         return None;
     }
@@ -2570,7 +2853,12 @@ fn ollama_chat_json_mode(
     let num_ctx = context_size_for_model(name);
     let raw_msgs = messages.as_array().map(|v| v.as_slice()).unwrap_or(&[]);
     let chat = trim_messages_to_budget(raw_msgs, num_ctx);
-    let (temp, predict) = sampling_for_model(name, temp);
+    let (temp, base_predict) = sampling_for_model(name, temp);
+    let predict = if deep_think {
+        deep_think_predict_for_tier(detected_hardware_tier()).max(base_predict.min(1536))
+    } else {
+        base_predict
+    };
     let mut body = json!({
         "model": name,
         "messages": chat,
@@ -3058,6 +3346,17 @@ fn ollama_chat_stream(
     filter: &mut StreamFilter,
     sink: &mut dyn FnMut(&str),
 ) -> Option<String> {
+    ollama_chat_stream_opts(model, messages, temp, false, filter, sink)
+}
+
+fn ollama_chat_stream_opts(
+    model: &str,
+    messages: &serde_json::Value,
+    temp: f64,
+    deep_think: bool,
+    filter: &mut StreamFilter,
+    sink: &mut dyn FnMut(&str),
+) -> Option<String> {
     let name = ollama_model_for(model);
     let mut emitted = false;
     let mut wrapped = |piece: &str| {
@@ -3066,7 +3365,9 @@ fn ollama_chat_stream(
             sink(piece);
         }
     };
-    if let Some(full) = ollama_chat_stream_named(name, messages, temp, filter, &mut wrapped) {
+    if let Some(full) =
+        ollama_chat_stream_named_opts(name, messages, temp, deep_think, filter, &mut wrapped)
+    {
         return Some(full);
     }
     if let Some(alt) = ollama_model_alternate(model) {
@@ -3075,15 +3376,16 @@ fn ollama_chat_stream(
             // Reset partial <think>/math state from failed primary attempt before trying fallback.
             *filter = StreamFilter::new();
         }
-        return ollama_chat_stream_named(alt, messages, temp, filter, sink);
+        return ollama_chat_stream_named_opts(alt, messages, temp, deep_think, filter, sink);
     }
     None
 }
 
-fn ollama_chat_stream_named(
+fn ollama_chat_stream_named_opts(
     name: &str,
     messages: &serde_json::Value,
     temp: f64,
+    deep_think: bool,
     filter: &mut StreamFilter,
     sink: &mut dyn FnMut(&str),
 ) -> Option<String> {
@@ -3100,7 +3402,12 @@ fn ollama_chat_stream_named(
     let num_ctx = context_size_for_model(name);
     let raw_msgs = messages.as_array().map(|v| v.as_slice()).unwrap_or(&[]);
     let chat = trim_messages_to_budget(raw_msgs, num_ctx);
-    let (temp, predict) = sampling_for_model(name, temp);
+    let (temp, base_predict) = sampling_for_model(name, temp);
+    let predict = if deep_think {
+        deep_think_predict_for_tier(detected_hardware_tier()).max(base_predict.min(1536))
+    } else {
+        base_predict
+    };
     let body = json!({
         "model": name,
         "messages": chat,
@@ -3192,6 +3499,19 @@ fn chat_sse(
         .get("force_local")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let deep_think = payload
+        .get("deep_think")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let req_offline_only = payload
+        .get("offline_only")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let wants_search = payload
+        .get("search")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let offline_only = net::is_offline_only(req_offline_only);
     let workspace_opt = payload
         .get("workspace")
         .and_then(|v| v.as_str())
@@ -3199,7 +3519,7 @@ fn chat_sse(
         .filter(|s| !s.is_empty())
         .map(|s| cowork::resolve_path(s, &cowork::default_workspace()));
 
-    let online = !force_local && !is_forced_offline() && online_reachable();
+    let online = !force_local && !offline_only && online_reachable();
     let mut user_text = extract_user_text(&messages);
     let local_model_id = persona_for_model(&model).0.to_string();
 
@@ -3241,8 +3561,8 @@ fn chat_sse(
         }
     }
 
-    // Live web grounding ONLY when online (never stall offline mode waiting for DNS/HTTP timeouts).
-    let live = if online && context::needs_live_context(&user_text) {
+    // Live web grounding ONLY when online and egress is permitted.
+    let live = if online && (wants_search || context::needs_live_context(&user_text)) {
         let notes = context::live_context(&user_text);
         if !notes.trim().is_empty() {
             log_debug("chat_sse: live context added");
@@ -3252,7 +3572,9 @@ fn chat_sse(
         String::new()
     };
 
-    let msgs = with_persona_and_context(&messages, &model, &live);
+    let online_msgs = with_persona_and_context_opts(&messages, &model, &live, false, deep_think);
+    let hw_tier = detected_hardware_tier();
+    let local_msgs = with_persona_and_context_opts(&messages, &model, &live, hw_tier == 0, deep_think);
 
     let mut filter = StreamFilter::new();
     let mut answered = false;
@@ -3268,7 +3590,12 @@ fn chat_sse(
                 let _ = sse_chunk(stream, &delta);
             }
         };
-        match online_chat_stream(&msgs, ONLINE_MAX_TOKENS, &mut sink) {
+        let max_toks = if deep_think {
+            ONLINE_DEEP_THINK_MAX_TOKENS
+        } else {
+            ONLINE_MAX_TOKENS
+        };
+        match online_chat_stream_opts(&online_msgs, max_toks, deep_think, offline_only, &mut sink) {
             Some(_) => {
                 answered = true;
                 used_online = true;
@@ -3285,6 +3612,15 @@ fn chat_sse(
     }
 
     if !answered {
+        if offline_only && wants_search {
+            let _ = sse_chunk(
+                stream,
+                "> *Offline mode is active (zero-egress gate): web search was blocked; answering locally.*\n\n",
+            );
+        }
+        if deep_think && hw_tier == 0 {
+            let _ = sse_chunk(stream, TIER0_DEEP_THINK_DISCLOSURE);
+        }
         warmup_once(&model);
         log_debug("chat_sse: streaming from the local model");
         let mut emitted_local = false;
@@ -3294,7 +3630,9 @@ fn chat_sse(
                 let _ = sse_chunk(stream, piece);
             }
         };
-        if let Some(_full) = ollama_chat_stream(&model, &msgs, temperature, &mut filter, &mut sink) {
+        if let Some(_full) =
+            ollama_chat_stream_opts(&model, &local_msgs, temperature, deep_think, &mut filter, &mut sink)
+        {
             answered = true;
         } else {
             if !emitted_local && !emitted_online {
@@ -3314,7 +3652,16 @@ fn chat_sse(
                             let _ = sse_chunk(stream, piece);
                         }
                     };
-                    if ollama_chat_stream_named(name, &msgs, temperature, &mut filter, &mut sink).is_some() {
+                    if ollama_chat_stream_named_opts(
+                        name,
+                        &local_msgs,
+                        temperature,
+                        deep_think,
+                        &mut filter,
+                        &mut sink,
+                    )
+                    .is_some()
+                    {
                         answered = true;
                         break;
                     }
@@ -3525,7 +3872,19 @@ fn save_config_json(val: &serde_json::Value) {
     if let Ok(pretty) = serde_json::to_string_pretty(val) {
         let _ = fs::write(config_json_path(), pretty);
     }
+    if let Some(off) = val.get("offline_only").and_then(|v| v.as_bool()) {
+        net::set_config_offline_only(off);
+    }
     invalidate_profile_cache();
+}
+
+fn sync_config_offline_flag() {
+    let cfg = load_config_json();
+    let off = cfg
+        .get("offline_only")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    net::set_config_offline_only(off);
 }
 
 fn load_profile() -> serde_json::Value {
@@ -3571,11 +3930,62 @@ fn handle_request(
                 "model": active,
                 "model_display": display,
                 "online_available": online_cached(),
+                "offline_only": net::is_offline_only(false),
+                "hardware_tier": detected_hardware_tier(),
                 "profile": load_profile(),
                 "version": "2.0.0",
                 "backend": "rust",
             });
             (200, "application/json".to_string(), serde_json::to_vec(&cfg).unwrap())
+        }
+        ("GET", "/api/hardware") => {
+            let cpu_cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+            let total_mb = total_ram_mb();
+            let avail_mb = available_ram_mb();
+            let tier = classify_hardware_tier(total_mb, None);
+            let active = active_model_for_ui();
+            let ollama_name = ollama_model_for(&active);
+            let doc = json!({
+                "ok": true,
+                "cpu_cores": cpu_cores,
+                "total_ram_mb": total_mb,
+                "available_ram_mb": avail_mb,
+                "tier": tier,
+                "tier_label": hardware_tier_label(tier),
+                "answer_policy": if tier == 0 { "compact" } else { "standard" },
+                "offline_only": net::is_offline_only(false),
+                "online_available": online_cached(),
+                "active_model": active,
+                "active_model_display": model_display_name(&active),
+                "local_runtime": {
+                    "ollama_running": ollama_running(),
+                    "ollama_model": ollama_name,
+                    "ollama_model_installed": ollama_has_model(ollama_name),
+                    "vision_sidecar_running": sidecar_running(),
+                }
+            });
+            (200, "application/json".to_string(), serde_json::to_vec(&doc).unwrap())
+        }
+        ("POST", "/api/offline-mode") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let enabled = payload
+                .get("offline_only")
+                .or_else(|| payload.get("enabled"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let mut cfg = load_config_json();
+            if !cfg.is_object() {
+                cfg = json!({});
+            }
+            cfg.as_object_mut()
+                .unwrap()
+                .insert("offline_only".into(), json!(enabled));
+            save_config_json(&cfg);
+            (
+                200,
+                "application/json".to_string(),
+                serde_json::to_vec(&json!({"ok": true, "offline_only": net::is_offline_only(false)})).unwrap(),
+            )
         }
         ("POST", "/api/profile") => {
             let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
@@ -3871,6 +4281,19 @@ fn handle_request(
                 .get("force_local")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            let deep_think = payload
+                .get("deep_think")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let req_offline_only = payload
+                .get("offline_only")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let wants_search = payload
+                .get("search")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let offline_only = net::is_offline_only(req_offline_only);
             let workspace_opt = payload
                 .get("workspace")
                 .and_then(|v| v.as_str())
@@ -3882,9 +4305,9 @@ fn handle_request(
             let wants_sse = payload.get("stream").and_then(|v| v.as_bool()).unwrap_or(false)
                 || payload.get("top_k").is_some()
                 || payload.get("top_p").is_some();
-            log_debug(&format!("chat: model={} sse={}", model, wants_sse));
+            log_debug(&format!("chat: model={} sse={} deep_think={} offline_only={}", model, wants_sse, deep_think, offline_only));
 
-            let online = !force_local && !is_forced_offline() && online_reachable();
+            let online = !force_local && !offline_only && online_reachable();
             let mut used_online = false;
             let mut text = String::new();
 
@@ -3935,7 +4358,7 @@ fn handle_request(
             if !handled_direct {
                 // Live web grounding ONLY when online so offline mode never stalls
                 // waiting for DNS/HTTP timeouts.
-                let live = if online && context::needs_live_context(&user_text) {
+                let live = if online && (wants_search || context::needs_live_context(&user_text)) {
                     let notes = context::live_context(&user_text);
                     if !notes.trim().is_empty() {
                         log_debug("chat: live context added");
@@ -3946,8 +4369,10 @@ fn handle_request(
                 };
 
                 if online {
-                    let with_persona = with_persona_and_context(&messages, &model, &live);
-                    match online_chat(&with_persona, ONLINE_MAX_TOKENS) {
+                    let with_persona = with_persona_and_context_opts(&messages, &model, &live, false, deep_think);
+                    let max_toks = if deep_think { ONLINE_DEEP_THINK_MAX_TOKENS } else { ONLINE_MAX_TOKENS };
+                    let timeout = if deep_think { 180 } else { 75 };
+                    match online_chat_timed_opts(&with_persona, max_toks, timeout, deep_think, offline_only) {
                         Ok(t) => {
                             used_online = true;
                             // The same maths formatter the local answers go
@@ -3961,30 +4386,24 @@ fn handle_request(
                         }
                     }
                 } else {
-                    log_debug("chat: no wifi - using the local model");
+                    log_debug("chat: offline mode or no wifi - using the local model");
                 }
 
                 if !used_online {
-                    // The offline brain is the local model for that persona
-                    // (luna / mushy / wun in the portable Ollama store); the compact
-                    // sidecar model is only used on demand or if Ollama is absent.
-                    // The persona is applied here too, so the offline answers
-                    // use the same LaTeX layout as the online ones.
-                    let msgs = with_persona_and_context(&messages, &model, &live);
-                    let answered = match ollama_chat(&model, &msgs, temperature) {
+                    let hw_tier = detected_hardware_tier();
+                    let msgs = with_persona_and_context_opts(&messages, &model, &live, hw_tier == 0, deep_think);
+                    let primary_name = ollama_model_for(&model);
+                    let answered = match ollama_chat_json_mode_opts(primary_name, &msgs, temperature, false, 420, deep_think) {
                         Some(t) => {
                             log_debug("chat: ollama responded");
                             text = mathfix::normalize(&t);
                             true
                         }
                         None => {
-                            // The big model could not be loaded or was killed
-                            // for want of memory. The same persona on the other
-                            // weights still answers.
                             let mut done = false;
                             if let Some(alt) = ollama_model_alternate(&model) {
                                 log_debug(&format!("chat: trying {alt} instead"));
-                                if let Some(t) = ollama_chat_named(alt, &msgs, temperature) {
+                                if let Some(t) = ollama_chat_json_mode_opts(alt, &msgs, temperature, false, 420, deep_think) {
                                     log_debug("chat: the other model responded");
                                     text = mathfix::normalize(&t);
                                     done = true;
@@ -4005,6 +4424,16 @@ fn handle_request(
                                 text = "Neither the online nor the local model answered. Check your WiFi and that the local model server is running.".to_string();
                             }
                         }
+                    }
+                    let mut prefix = String::new();
+                    if offline_only && wants_search {
+                        prefix.push_str("> *Offline mode is active (zero-egress gate): web search was blocked; answering locally.*\n\n");
+                    }
+                    if deep_think && hw_tier == 0 {
+                        prefix.push_str(TIER0_DEEP_THINK_DISCLOSURE);
+                    }
+                    if !prefix.is_empty() {
+                        text = format!("{prefix}{text}");
                     }
                 }
             }
@@ -4628,6 +5057,7 @@ fn main() {
     install_panic_hook();
     uninherit_std_handles();
     init_api_token();
+    sync_config_offline_flag();
     let args: Vec<String> = env::args().collect();
     let port: u16 = args.get(1)
         .and_then(|p| p.parse().ok())
