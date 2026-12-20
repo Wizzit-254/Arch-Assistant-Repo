@@ -1,6 +1,9 @@
 name: Build macOS DMG & iOS Companion
 
 on:
+  push:
+    branches:
+      - v3.1.0-macos-dmg
   workflow_dispatch:
     inputs:
       arch:
@@ -32,19 +35,19 @@ jobs:
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
         run: |
           chmod +x macos/build_macos_dmg.sh
-          ./macos/build_macos_dmg.sh "${{ github.event.inputs.arch }}"
+          ./macos/build_macos_dmg.sh "${{ github.event.inputs.arch || 'arm64' }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: arch-assistant-macos-dmg-${{ github.event.inputs.arch }}
+          name: arch-assistant-macos-dmg-${{ github.event.inputs.arch || 'arm64' }}
           path: |
             dist-macos/*.dmg
             dist-macos/*.dmg.sha256
-      - name: Upload .dmg to GitHub Release (if release_tag specified)
-        if: ${{ github.event.inputs.release_tag != '' }}
+      - name: Upload .dmg to GitHub Release v3.1.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${{ github.event.inputs.release_tag }}" dist-macos/*.dmg dist-macos/*.dmg.sha256 --clobber
+          TAG="${{ github.event.inputs.release_tag || 'v3.1.0' }}"
+          gh release upload "$TAG" dist-macos/*.dmg dist-macos/*.dmg.sha256 --clobber
 
   verify-ios-source:
     runs-on: macos-15
