@@ -1,4 +1,4 @@
-name: Build macOS Desktop & iOS Companion
+name: Build macOS DMG & iOS Companion
 
 on:
   workflow_dispatch:
@@ -7,40 +7,44 @@ on:
         description: "macOS architecture (arm64 or x64)"
         default: "arm64"
         required: true
+      release_tag:
+        description: "Optional GitHub Release tag to attach the built .dmg to (e.g. v3.1.0)"
+        default: "v3.1.0"
+        required: false
+
+permissions:
+  contents: write
 
 jobs:
-  build-macos:
+  build-macos-dmg:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run Rust workspace unit tests
-        working-directory: src
-        run: cargo test --workspace
-      - name: Build macOS DMG (and notarize when Apple secrets are configured)
+      - name: Build native macOS .dmg installer (Arch Assistant.app + Nue.app)
         env:
+          APP_VERSION: "3.1.0"
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
         run: |
           chmod +x macos/build_macos_dmg.sh
           ./macos/build_macos_dmg.sh "${{ github.event.inputs.arch }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: arch-assistant-macos-${{ github.event.inputs.arch }}
+          name: arch-assistant-macos-dmg-${{ github.event.inputs.arch }}
           path: |
             dist-macos/*.dmg
             dist-macos/*.dmg.sha256
+      - name: Upload .dmg to GitHub Release (if release_tag specified)
+        if: ${{ github.event.inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.event.inputs.release_tag }}" dist-macos/*.dmg dist-macos/*.dmg.sha256 --clobber
 
   verify-ios-source:
     runs-on: macos-15

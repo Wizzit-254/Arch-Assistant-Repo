@@ -254,7 +254,20 @@ function resolveAppRoot() {
 function startBackend() {
   try {
     const backendRoot = resolveAppRoot();
-    const backendExe = path.join(backendRoot, "backend", "nue_engine.exe");
+    let backendCmd = path.join(backendRoot, "backend", "nue_engine.exe");
+    let backendArgs = ["--no-face"];
+    if (process.platform === "darwin") {
+      const macCandidates = [
+        path.join(process.resourcesPath || "", "arch_mac_backend.py"),
+        path.join(backendRoot, "macos", "arch_mac_backend.py"),
+        path.join(__dirname, "..", "arch_mac_backend.py"),
+      ];
+      const macScript = macCandidates.find((p) => p && fs.existsSync(p));
+      if (macScript) {
+        backendCmd = "python3";
+        backendArgs = [macScript];
+      }
+    }
 
     (async () => {
       const initial = await pingBackend(250);
@@ -263,7 +276,7 @@ function startBackend() {
         await new Promise((r) => setTimeout(r, 150));
       }
       if (initial !== true) {
-        backendProc = trySpawn(backendExe, ["--no-face"], backendRoot);
+        backendProc = trySpawn(backendCmd, backendArgs, backendRoot);
       }
       for (let i = 0; i < 100; i++) {
         await new Promise((r) => setTimeout(r, 50));
@@ -272,7 +285,7 @@ function startBackend() {
         if (res === "unauthorized") {
           await killProcessOnPort(API_PORT);
           await new Promise((r) => setTimeout(r, 150));
-          backendProc = trySpawn(backendExe, ["--no-face"], backendRoot);
+          backendProc = trySpawn(backendCmd, backendArgs, backendRoot);
         }
       }
     })();
