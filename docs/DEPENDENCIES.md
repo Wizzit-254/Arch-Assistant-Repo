@@ -52,3 +52,11 @@ Precompiled Nuitka binary (`Nue/Nue.exe`, `v0.3.0`, see `Nue/THIRD-PARTY-NOTICES
 | --- | --- | --- |
 | Inno Setup 6 | Windows guided installer (`setup/installer/ArchAssistantSetup.iss`, `ArchSetup.iss`, `OllamaModelsSetup.iss`) | Inno Setup License |
 | PowerShell / `cmd` scripts | Portable setup (`setup/SETUP.cmd`, `setup/Setup-Arch.ps1`) and backend build (`setup/installer/build_backends.ps1`) | Project |
+| `@electron/asar` (npx build-time only) | Repacking `Arch/resources/app.asar` cleanly (not shipped at runtime) | MIT |
+| `@electron/fuses` (npx build-time only) | Hardening Electron security fuses on `Arch/Arch.exe` (not shipped at runtime) | MIT |
+
+## 6. v1.3 Dependency Delta
+
+- **Runtime dependencies added:** None (`0` new Cargo crates, `0` new npm runtime packages).
+- **Runtime dependencies removed:** None.
+- **Build-time CLI tools used via `npx`:** `@electron/asar` (MIT) and `@electron/fuses` (MIT).
