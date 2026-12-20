@@ -1,0 +1,52 @@
+name: Build macOS Desktop & iOS Companion
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "macOS architecture (arm64 or x64)"
+        default: "arm64"
+        required: true
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Rust workspace unit tests
+        working-directory: src
+        run: cargo test --workspace
+      - name: Build macOS DMG (and notarize when Apple secrets are configured)
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
+        run: |
+          chmod +x macos/build_macos_dmg.sh
+          ./macos/build_macos_dmg.sh "${{ github.event.inputs.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-assistant-macos-${{ github.event.inputs.arch }}
+          path: |
+            dist-macos/*.dmg
+            dist-macos/*.dmg.sha256
+
+  verify-ios-source:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Type-check iOS SwiftUI companion source against iOS SDK
+        run: |
+          SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          swiftc -typecheck -sdk "$SDK_PATH" -target arm64-apple-ios17.0-simulator ios/ArchNueCompanion/ArchNueCompanionApp.swift

@@ -109,5 +109,42 @@
       "supports_deep_think": true,
       "deep_think_reasoning_effort": "high"
     }
+  ],
+  "nue_only_speech_models": [
+    {
+      "id": "moonshine-small-streaming-en",
+      "scope": "nue-only",
+      "role": "offline-stt",
+      "display_name": "Moonshine English Small Streaming (123M)",
+      "parameter_count": "123M",
+      "format": "ort-quantized",
+      "size_bytes": 142465862,
+      "min_tier": 0,
+      "licence": "MIT",
+      "runtime": "moonshine-voice 0.1.6",
+      "source_url": "https://github.com/moonshine-ai/moonshine",
+      "sha256_decoder_kv": "e4fae3869851b861177b5e1619c77ec9262365b2747ec322298d11753e88b38d",
+      "sha256_encoder": "f61486dc7b017cee99196366dcc977a173f45f2f387b0b7977695d0f0565d234"
+    },
+    {
+      "id": "kokoro-82m-v1.0-int8",
+      "scope": "nue-only",
+      "role": "offline-tts",
+      "display_name": "Kokoro-82M v1.0 (INT8 ONNX)",
+      "parameter_count": "82M",
+      "format": "onnx-int8",
+      "size_bytes": 120575669,
+      "sample_rate_hz": 24000,
+      "min_tier": 0,
+      "licence": "Apache-2.0 (weights) / MIT (kokoro-onnx) / GPL-3.0 (eSpeak NG G2P runtime)",
+      "runtime": "kokoro-onnx 0.6.1 (CPUExecutionProvider)",
+      "source_url": "https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0",
+      "sha256_model": "6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb",
+      "sha256_voices": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+      "english_voices": [
+        "af_heart", "af_bella", "af_nicole", "bf_emma", "af_sarah",
+        "am_michael", "am_fenrir", "am_puck", "bm_george", "bm_fable"
+      ]
+    }
   ]
 }

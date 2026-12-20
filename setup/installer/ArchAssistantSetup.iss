@@ -1,12 +1,13 @@
-; Arch Assistant Setup - Inno Setup 6 Tor-style Guided Installer (~500 MB)
-; Bundles Arch, Nue, backend, offline compilers/runtimes, and fetches model slices.
+; Arch Assistant Setup - Inno Setup 6 Guided Installer (v3.1.0)
+; Bundles Arch (hardened Electron + Rust backends), Nue (frozen PySide6 + Moonshine 123M STT + Kokoro-82M 10-voice TTS),
+; Microsoft-signed VC++ Redistributable, and optional Ollama offline model packs (zero dev toolchains required!).
 
 #define MyAppName        "Arch Assistant"
-#define MyAppVersion     "3.0.0"
+#define MyAppVersion     "3.1.0"
 #define MyAppPublisher   "Trevor Mwengi Kising'u"
 #define SetupIcon        "..\..\Arch\Arch.ico"
 #define RedistDir        "C:\Users\trevo\Downloads\Arch-Installer-Stage\redist"
-#define ReleaseBase      "https://github.com/Wizzit-254/Arch-Assistant-Repo/releases/download/v3.0.0/"
+#define ModelsReleaseBase "https://github.com/Wizzit-254/Arch-Assistant-Repo/releases/download/v3.0.0/"
 
 [Setup]
 AppId={{8E0F7A12-BFB3-4FE8-B9A5-48FD50A15A9A}}
@@ -19,7 +20,8 @@ AlwaysShowDirOnReadyPage=yes
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
-PrivilegesRequired=admin
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2/fast
@@ -44,17 +46,21 @@ Name: "chinesesimplified"; MessagesFile: "lang\ChineseSimplified.isl"
 
 [Files]
 Source: "..\..\Config.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\models.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\prompts\*"; DestDir: "{app}\prompts"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\packaging\runtime-dependencies.json"; DestDir: "{app}\packaging"; Flags: ignoreversion
 Source: "..\..\Arch\*"; DestDir: "{app}\Arch"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\backend\*"; DestDir: "{app}\backend"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\setup\*"; DestDir: "{app}\setup"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.log,*.tmp"
-Source: "..\..\skills\*"; DestDir: "{app}\skills"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\..\Nue\*"; DestDir: "{app}\Nue"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "runtime\models\*"
+Source: "..\..\Nue\*"; DestDir: "{app}\Nue"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "runtime\models\*,cache\*"
 Source: "..\..\ollama\*"; DestDir: "{app}\ollama"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "models\*"
-Source: "{#RedistDir}\*"; DestDir: "{tmp}\redist"; Flags: deleteafterinstall
+Source: "{#RedistDir}\vc_redist.x64.exe"; DestDir: "{tmp}\redist"; Flags: deleteafterinstall
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "offlinemodels"; Description: "Download optional offline LLM pack (Terra 5.3 / Chen-Instruct 3 / Fable 5.1)"; GroupDescription: "Offline Models"
 
 [Icons]
 Name: "{autoprograms}\Arch"; Filename: "{app}\Arch\Arch.exe"; WorkingDir: "{app}\Arch"; IconFilename: "{#SetupIcon}"
@@ -64,10 +70,7 @@ Name: "{autodesktop}\Nue"; Filename: "{app}\Nue\Nue.exe"; WorkingDir: "{app}\Nue
 
 [Run]
 Filename: "{tmp}\redist\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Installing Microsoft Visual C++ Runtime..."; Check: not HasVCRuntime; Flags: waituntilterminated
-Filename: "{tmp}\redist\python-3.12.10-amd64.exe"; Parameters: "/quiet InstallAllUsers=1 PrependPath=1 Include_test=0"; StatusMsg: "Installing Python 3.12..."; Check: not HasPython; Flags: waituntilterminated
-Filename: "msiexec.exe"; Parameters: "/i ""{tmp}\redist\node-v20.18.1-x64.msi"" /qn /norestart"; StatusMsg: "Installing Node.js 20..."; Check: not HasNode; Flags: waituntilterminated
-Filename: "{tmp}\redist\rustup-init.exe"; Parameters: "-y --default-toolchain stable --profile minimal"; StatusMsg: "Installing Rust toolchain..."; Check: not HasRust; Flags: waituntilterminated
-Filename: "{tmp}\OllamaModelsSetup.exe"; Parameters: "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=""{app}"""; StatusMsg: "Installing offline AI models..."; Flags: waituntilterminated
+Filename: "{tmp}\OllamaModelsSetup.exe"; Parameters: "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=""{app}"""; StatusMsg: "Installing offline AI models..."; Check: WizardIsTaskSelected('offlinemodels') and FileExists(ExpandConstant('{tmp}\OllamaModelsSetup.exe')); Flags: waituntilterminated
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup\Setup-Arch.ps1"" -Quick -SkipKey"; StatusMsg: "Configuring Arch Assistant..."; Flags: runhidden waituntilterminated
 Filename: "{app}\Arch\Arch.exe"; Description: "Launch Arch"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\Nue\Nue.exe"; Description: "Launch Nue"; Flags: nowait postinstall skipifsilent unchecked
@@ -79,22 +82,6 @@ var
 function HasVCRuntime(): Boolean;
 begin
   Result := FileExists(ExpandConstant('{sys}\vcruntime140.dll')) and FileExists(ExpandConstant('{sys}\vcruntime140_1.dll'));
-end;
-
-function HasPython(): Boolean;
-begin
-  Result := FileExists(ExpandConstant('{pf}\Python312\python.exe')) or
-            FileExists(ExpandConstant('{localappdata}\Programs\Python\Python312\python.exe'));
-end;
-
-function HasNode(): Boolean;
-begin
-  Result := FileExists(ExpandConstant('{pf}\nodejs\node.exe'));
-end;
-
-function HasRust(): Boolean;
-begin
-  Result := FileExists(ExpandConstant('{%USERPROFILE}\.cargo\bin\cargo.exe'));
 end;
 
 function OnDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
@@ -113,11 +100,11 @@ end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
-  if CurPageID = wpReady then begin
+  if (CurPageID = wpReady) and WizardIsTaskSelected('offlinemodels') then begin
     DownloadPage.Clear;
-    DownloadPage.Add('{#ReleaseBase}OllamaModelsSetup.exe', 'OllamaModelsSetup.exe', '');
-    DownloadPage.Add('{#ReleaseBase}OllamaModelsSetup-1.bin', 'OllamaModelsSetup-1.bin', '');
-    DownloadPage.Add('{#ReleaseBase}OllamaModelsSetup-2.bin', 'OllamaModelsSetup-2.bin', '');
+    DownloadPage.Add('{#ModelsReleaseBase}OllamaModelsSetup.exe', 'OllamaModelsSetup.exe', '');
+    DownloadPage.Add('{#ModelsReleaseBase}OllamaModelsSetup-1.bin', 'OllamaModelsSetup-1.bin', '');
+    DownloadPage.Add('{#ModelsReleaseBase}OllamaModelsSetup-2.bin', 'OllamaModelsSetup-2.bin', '');
     DownloadPage.Show;
     try
       try
@@ -127,7 +114,7 @@ begin
         if DownloadPage.AbortedByUser then
           Log('Aborted by user.')
         else
-          SuppressibleMsgBox(AddPeriod(GetExceptionMessage), mbCriticalError, MB_OK, IDOK);
+          SuppressibleMsgBox(AddPeriod(GetExceptionMessage) + #13#10 + 'You can also uncheck Offline Models to install offline without downloading model packs.', mbInformation, MB_OK, IDOK);
         Result := False;
       end;
     finally
