@@ -1794,6 +1794,44 @@ html:not([data-theme="light"]){--nue-body:#ececf0;--nue-eye:#0a0a0c}
   max-height:140px;overflow:auto;white-space:pre;color:var(--text-dim);
 }
 
+/* ---- System Diagnostics, Safe Optimization & Rollback Panel ---- */
+.ag-opt-panel{
+  width:100%;margin-bottom:12px;border-radius:14px;background:var(--panel);
+  border:1px solid var(--border);padding:10px 12px;display:none;flex-direction:column;gap:10px;
+  max-height:350px;overflow-y:auto;flex-shrink:0;
+}
+.ag-opt-panel.open{display:flex}
+.ag-opt-metrics{display:flex;flex-wrap:wrap;gap:6px}
+.ag-opt-pill{
+  font-family:'Martian Mono',ui-monospace,Consolas,monospace;font-size:11px;
+  padding:4px 8px;border-radius:8px;background:var(--panel-2);border:1px solid var(--border);
+  color:var(--text-dim);
+}
+.ag-opt-pill strong{color:var(--text);font-weight:600}
+.ag-opt-list{display:flex;flex-direction:column;gap:7px}
+.ag-opt-card{
+  border:1px solid var(--border);background:var(--panel-2);border-radius:11px;
+  padding:8px 10px;display:flex;flex-direction:column;gap:6px;font-size:12px;
+}
+.ag-opt-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.ag-opt-title{font-weight:600;color:var(--text)}
+.ag-opt-sub{font-size:11.5px;color:var(--text-dim);line-height:1.4}
+.ag-rev-badge{
+  font-family:'Martian Mono',ui-monospace,Consolas,monospace;font-size:10px;font-weight:700;
+  text-transform:uppercase;padding:2px 7px;border-radius:999px;border:1px solid var(--border);
+  background:var(--panel-3);color:var(--text-dim);
+}
+.ag-rev-badge.is-rev{color:#3ecf8e;border-color:rgba(62,207,142,.4)}
+.ag-rev-badge.is-manual{color:#f0b45b;border-color:rgba(240,180,91,.4)}
+.ag-rev-badge.is-tier3{color:var(--danger);border-color:rgba(224,113,95,.45)}
+.ag-opt-deltas{
+  border:1px solid var(--border);background:var(--bg);border-radius:10px;
+  padding:8px 10px;display:none;flex-direction:column;gap:5px;font-size:11.5px;
+}
+.ag-opt-deltas.has-data{display:flex}
+.ag-delta-good{color:#3ecf8e;font-family:'Martian Mono',ui-monospace,Consolas,monospace;font-size:11px}
+.ag-delta-flat{color:var(--text-faint);font-family:'Martian Mono',ui-monospace,Consolas,monospace;font-size:11px}
+
 /* ---- Nue Cowork Starter Chips ---- */
 .ag-chips{
   width:100%;display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:14px;
@@ -3163,6 +3201,7 @@ html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{ background: rgba(0,0,0
                     <button type="button" class="ag-ws-btn" id="agIndexBtn" title="Run incremental project index">Index</button>
                     <span class="ag-idx-badge" id="agIndexStatus">Not indexed</span>
                     <button type="button" class="ag-ws-btn" id="agTasksToggleBtn" title="Toggle Agent Manager tasks & approvals">Tasks (0)</button>
+                    <button type="button" class="ag-ws-btn" id="agOptToggleBtn" title="Windows diagnostics, safe optimization & rollback">System</button>
                   </div>
                 </div>
                 <label class="ag-ws-toggle" title="When off, destructive file deletes and risky shell commands ask for your approval first.">
@@ -3178,6 +3217,19 @@ html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{ background: rgba(0,0,0
                 </div>
                 <div class="ag-approvals-box" id="agApprovalInbox"></div>
                 <div class="ag-task-list" id="agTaskCards"></div>
+              </div>
+              <div class="ag-opt-panel" id="agOptPanel">
+                <div class="ag-mgr-head">
+                  <span class="ag-mgr-title">System Diagnostics &amp; Safe Optimization</span>
+                  <div class="ag-task-ctrls">
+                    <button type="button" class="ag-ws-btn" id="agOptScanBtn">Scan PC</button>
+                    <button type="button" class="ag-ws-btn" id="agOptJournalBtn">Refresh Journal</button>
+                  </div>
+                </div>
+                <div class="ag-opt-metrics" id="agOptMetrics"></div>
+                <div class="ag-opt-deltas" id="agOptDeltas"></div>
+                <div class="ag-opt-list" id="agOptFindings"></div>
+                <div class="ag-opt-list" id="agOptJournal"></div>
               </div>
               <div class="mx-box">
                 <textarea id="agentHomeInput" rows="2" placeholder="Assign a Cowork task — optimize PC, organize files, run scripts…"></textarea>
@@ -3570,7 +3622,8 @@ function createCoworkCardHost(stepsEl, onUpdate){
     top.className = 'ag-confirm-top';
     const badge = document.createElement('span');
     badge.className = 'ag-confirm-badge';
-    badge.textContent = 'Confirmation required';
+    const isTier3 = ev.risk_tier === 'tier3_irreversible_external' || Number(ev.review_delay_ms || 0) >= 3000;
+    badge.textContent = isTier3 ? 'Tier 3 · Irreversible Review' : 'Confirmation required';
     const toolEl = document.createElement('span');
     toolEl.className = 'ag-step-tool';
     toolEl.textContent = String(ev.tool || 'action');
@@ -3612,8 +3665,32 @@ function createCoworkCardHost(stepsEl, onUpdate){
     card.appendChild(actions);
 
     let resolved = false;
+    let countdownTimer = null;
+    const reviewDelayMs = isTier3 ? Math.max(3000, Number(ev.review_delay_ms || 3000)) : 0;
+    if(reviewDelayMs > 0){
+      const unlockAt = Date.now() + reviewDelayMs;
+      approveBtn.disabled = true;
+      const tickReview = () => {
+        if(resolved){
+          if(countdownTimer){ clearInterval(countdownTimer); countdownTimer = null; }
+          return;
+        }
+        const rem = unlockAt - Date.now();
+        if(rem <= 0){
+          if(countdownTimer){ clearInterval(countdownTimer); countdownTimer = null; }
+          approveBtn.disabled = false;
+          approveBtn.textContent = 'Approve';
+        } else {
+          approveBtn.textContent = 'Review (' + Math.ceil(rem / 1000) + 's)';
+        }
+      };
+      tickReview();
+      countdownTimer = setInterval(tickReview, 250);
+    }
+
     async function decide(approved, cancelled){
       if(resolved) return;
+      if(countdownTimer){ clearInterval(countdownTimer); countdownTimer = null; }
       resolved = true;
       approveBtn.disabled = true;
       denyBtn.disabled = true;
@@ -3627,7 +3704,17 @@ function createCoworkCardHost(stepsEl, onUpdate){
         });
         const ok = r && r.ok;
         let accepted = ok;
-        try { const j = await r.json(); if(j && typeof j.ok === 'boolean') accepted = j.ok; } catch(e){}
+        let payload = null;
+        try { payload = await r.json(); if(payload && typeof payload.ok === 'boolean') accepted = payload.ok; } catch(e){}
+        if(payload && payload.too_early && !cancelled){
+          resolved = false;
+          denyBtn.disabled = false;
+          badge.textContent = 'Tier 3 · Wait ' + Math.ceil((payload.remaining_ms || 1000)/1000) + 's';
+          pendingConfirms.set(confirmId, () => decide(false, true));
+          showArchToast(payload.message || 'Please finish the 3-second review pause before approving.', true);
+          setTimeout(() => { if(!resolved){ approveBtn.disabled = false; approveBtn.textContent = 'Approve'; badge.textContent = 'Tier 3 · Irreversible Review'; } }, Number(payload.remaining_ms || 1000) + 100);
+          return;
+        }
         if(cancelled){
           card.classList.add('expired');
           badge.textContent = 'Cancelled';
@@ -6660,6 +6747,10 @@ var busy = false;
   var pinFileBtn = $('agPinFileBtn'), indexBtn = $('agIndexBtn'), indexStatusEl = $('agIndexStatus');
   var pinsRowEl = $('agPinsRow'), tasksToggleBtn = $('agTasksToggleBtn'), mgrPanelEl = $('agManagerPanel');
   var mgrRefreshBtn = $('agMgrRefreshBtn'), approvalInboxEl = $('agApprovalInbox'), taskCardsEl = $('agTaskCards');
+  var optToggleBtn = $('agOptToggleBtn'), optPanelEl = $('agOptPanel');
+  var optScanBtn = $('agOptScanBtn'), optJournalBtn = $('agOptJournalBtn');
+  var optMetricsEl = $('agOptMetrics'), optDeltasEl = $('agOptDeltas');
+  var optFindingsEl = $('agOptFindings'), optJournalEl = $('agOptJournal');
   var chipsWrap = $('agStarterChips');
   if(!view || !thread || !inp || !go) return;
 
@@ -7107,6 +7198,219 @@ var busy = false;
   if(mgrRefreshBtn){
     mgrRefreshBtn.addEventListener('click', function(){ refreshAgentManager(); });
   }
+
+  function renderOptDeltas(execRes){
+    if(!optDeltasEl) return;
+    optDeltasEl.innerHTML = '';
+    if(!execRes || (!execRes.deltas && !execRes.before)){
+      optDeltasEl.classList.remove('has-data');
+      return;
+    }
+    optDeltasEl.classList.add('has-data');
+    var head = document.createElement('div');
+    head.className = 'ag-opt-row';
+    var ttl = document.createElement('span');
+    ttl.className = 'ag-opt-title';
+    ttl.textContent = 'Verified Before / After Deltas' + (execRes.undo_session_id ? (' · ' + execRes.undo_session_id) : '');
+    head.appendChild(ttl);
+    if(execRes.undo_session_id){
+      var rbBtn = document.createElement('button');
+      rbBtn.type = 'button'; rbBtn.className = 'ag-ws-btn'; rbBtn.textContent = 'Rollback Session';
+      rbBtn.addEventListener('click', function(){ triggerOptRollback(execRes.undo_session_id, rbBtn); });
+      head.appendChild(rbBtn);
+    }
+    optDeltasEl.appendChild(head);
+    var imp = Array.isArray(execRes.improved) ? execRes.improved : [];
+    var flat = Array.isArray(execRes.unchanged_or_unimproved) ? execRes.unchanged_or_unimproved : [];
+    imp.forEach(function(row){
+      var line = document.createElement('div');
+      line.className = 'ag-delta-good';
+      line.textContent = '✓ ' + row.metric + ': ' + row.before + ' → ' + row.after + (row.unit ? (' ' + row.unit) : '') + (row.delta != null ? (' (' + (row.delta >= 0 ? '+' : '') + row.delta + ')') : '');
+      optDeltasEl.appendChild(line);
+    });
+    flat.slice(0, 4).forEach(function(row){
+      var line = document.createElement('div');
+      line.className = 'ag-delta-flat';
+      line.textContent = '• ' + row.metric + ': ' + (row.before != null ? row.before : 'n/a') + ' → ' + (row.after != null ? row.after : 'n/a') + (row.unit ? (' ' + row.unit) : '') + (row.note ? (' (' + row.note + ')') : '');
+      optDeltasEl.appendChild(line);
+    });
+  }
+
+  async function triggerOptRollback(sessionId, btnEl){
+    if(btnEl){ btnEl.disabled = true; btnEl.textContent = 'Rolling back…'; }
+    try {
+      var r = await apiFetch('/api/opt/rollback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sessionId || undefined })
+      });
+      var d = r ? await r.json() : null;
+      if(d && d.ok){
+        if(btnEl){ btnEl.textContent = 'Rolled back ✓'; }
+        showArchToast('Rolled back session ' + (d.session_id || ''));
+        refreshOptJournal();
+      } else {
+        if(btnEl){ btnEl.disabled = false; btnEl.textContent = 'Rollback'; }
+        showArchToast((d && d.error) || 'Rollback failed', true);
+      }
+    } catch(e){
+      if(btnEl){ btnEl.disabled = false; btnEl.textContent = 'Rollback'; }
+      showArchToast('Rollback failed', true);
+    }
+  }
+
+  async function refreshOptJournal(){
+    if(!optJournalEl) return;
+    try {
+      var r = await apiFetch('/api/opt/journal');
+      var d = r ? await r.json() : null;
+      optJournalEl.innerHTML = '';
+      var sessions = (d && Array.isArray(d.sessions)) ? d.sessions : [];
+      if(!sessions.length){
+        var empty = document.createElement('div');
+        empty.className = 'ag-opt-sub';
+        empty.textContent = 'No optimization sessions recorded in undo_journal.json yet.';
+        optJournalEl.appendChild(empty);
+        return;
+      }
+      sessions.slice(0, 6).forEach(function(sess){
+        var card = document.createElement('div');
+        card.className = 'ag-opt-card';
+        var top = document.createElement('div');
+        top.className = 'ag-opt-row';
+        var title = document.createElement('span');
+        title.className = 'ag-opt-title';
+        title.textContent = 'Session ' + sess.session_id;
+        var ctrls = document.createElement('div');
+        ctrls.className = 'ag-task-ctrls';
+        var revCount = Array.isArray(sess.actions) ? sess.actions.filter(function(a){ return a.reversible; }).length : 0;
+        var badge = document.createElement('span');
+        badge.className = 'ag-rev-badge ' + (sess.rolled_back ? 'is-manual' : (revCount > 0 ? 'is-rev' : 'is-manual'));
+        badge.textContent = sess.rolled_back ? 'Rolled back' : (revCount > 0 ? (revCount + ' reversible') : 'Read-only');
+        ctrls.appendChild(badge);
+        if(!sess.rolled_back && revCount > 0){
+          var rb = document.createElement('button');
+          rb.type = 'button'; rb.className = 'ag-ws-btn'; rb.textContent = 'Rollback';
+          rb.addEventListener('click', function(){ triggerOptRollback(sess.session_id, rb); });
+          ctrls.appendChild(rb);
+        }
+        top.appendChild(title); top.appendChild(ctrls);
+        card.appendChild(top);
+        var sub = document.createElement('div');
+        sub.className = 'ag-opt-sub';
+        var actNames = Array.isArray(sess.actions) ? sess.actions.map(function(a){ return a.action + ' (' + a.status + ')'; }).join(', ') : '';
+        sub.textContent = (sess.created_at || '') + (actNames ? (' · ' + actNames) : '');
+        card.appendChild(sub);
+        optJournalEl.appendChild(card);
+      });
+    } catch(e){}
+  }
+
+  async function runOptScan(){
+    if(optScanBtn){ optScanBtn.disabled = true; optScanBtn.textContent = 'Scanning…'; }
+    try {
+      var r = await apiFetch('/api/opt/scan');
+      var d = r ? await r.json() : null;
+      if(!d || !d.ok){
+        showArchToast('Diagnostics scan failed', true);
+        return;
+      }
+      if(optMetricsEl){
+        optMetricsEl.innerHTML = '';
+        var b = d.baseline || {};
+        var pills = [
+          ['CPU', b.cpu_load_pct != null ? (b.cpu_load_pct + '%') : 'unavailable'],
+          ['RAM free', (b.ram_free_gb != null && b.ram_total_gb != null) ? (b.ram_free_gb + '/' + b.ram_total_gb + ' GB') : 'unavailable'],
+          ['Disk free', b.disk_free_gb != null ? (b.disk_free_gb + ' GB') : 'unavailable'],
+          ['Temp cache', b.temp_cache_mb != null ? (b.temp_cache_mb + ' MB (' + (b.temp_cache_files || 0) + ' files)') : 'unavailable'],
+          ['Startup', b.startup_entries != null ? (b.startup_entries + ' entries') : 'unavailable'],
+          ['Power', b.power_plan_name || 'unavailable']
+        ];
+        pills.forEach(function(pair){
+          var p = document.createElement('span');
+          p.className = 'ag-opt-pill';
+          p.innerHTML = escapeHtml(pair[0]) + ': <strong>' + escapeHtml(String(pair[1])) + '</strong>';
+          optMetricsEl.appendChild(p);
+        });
+      }
+      if(optFindingsEl){
+        optFindingsEl.innerHTML = '';
+        var list = Array.isArray(d.findings) ? d.findings : [];
+        if(!list.length){
+          var okRow = document.createElement('div');
+          okRow.className = 'ag-opt-sub';
+          okRow.textContent = 'No optimization bottlenecks detected in read-only scan.';
+          optFindingsEl.appendChild(okRow);
+        }
+        list.slice(0, 8).forEach(function(f){
+          var card = document.createElement('div');
+          card.className = 'ag-opt-card';
+          var top = document.createElement('div');
+          top.className = 'ag-opt-row';
+          var title = document.createElement('span');
+          title.className = 'ag-opt-title';
+          title.textContent = f.title || f.finding || 'Finding';
+          var ctrls = document.createElement('div');
+          ctrls.className = 'ag-task-ctrls';
+          var revBadge = document.createElement('span');
+          revBadge.className = 'ag-rev-badge ' + (f.reversible ? 'is-rev' : (f.risk_tier === 'tier3_irreversible_external' ? 'is-tier3' : 'is-manual'));
+          revBadge.textContent = f.reversible ? 'Reversible' : (f.risk_tier === 'tier3_irreversible_external' ? 'Tier 3 · Irreversible' : 'Advisory');
+          ctrls.appendChild(revBadge);
+          if(f.reversible && f.action){
+            var applyBtn = document.createElement('button');
+            applyBtn.type = 'button'; applyBtn.className = 'ag-ws-btn'; applyBtn.textContent = 'Apply Safely';
+            applyBtn.addEventListener('click', async function(){
+              applyBtn.disabled = true; applyBtn.textContent = 'Applying…';
+              try {
+                var er = await apiFetch('/api/opt/execute', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    allow_risky: false,
+                    plan: { steps: [{ action: f.action, title: f.title || f.action, risk: 'low', exact_change: f.exact_change || '', requires_permission: false }] }
+                  })
+                });
+                var ed = er ? await er.json() : null;
+                if(ed){
+                  renderOptDeltas(ed);
+                  refreshOptJournal();
+                  applyBtn.textContent = 'Applied ✓';
+                  showArchToast('Applied ' + (f.title || f.action) + ' (reversible)');
+                }
+              } catch(err){
+                applyBtn.disabled = false; applyBtn.textContent = 'Apply Safely';
+                showArchToast('Failed to apply optimization', true);
+              }
+            });
+            ctrls.appendChild(applyBtn);
+          }
+          top.appendChild(title); top.appendChild(ctrls);
+          card.appendChild(top);
+          var evLine = document.createElement('div');
+          evLine.className = 'ag-opt-sub';
+          evLine.textContent = (f.evidence || f.detail || '') + (f.expected_impact ? (' · Impact: ' + f.expected_impact) : '');
+          card.appendChild(evLine);
+          optFindingsEl.appendChild(card);
+        });
+      }
+      refreshOptJournal();
+    } catch(e){
+      showArchToast('Diagnostics scan failed', true);
+    } finally {
+      if(optScanBtn){ optScanBtn.disabled = false; optScanBtn.textContent = 'Scan PC'; }
+    }
+  }
+
+  if(optToggleBtn && optPanelEl){
+    optToggleBtn.addEventListener('click', function(){
+      optPanelEl.classList.toggle('open');
+      if(optPanelEl.classList.contains('open')){
+        refreshOptJournal();
+      }
+    });
+  }
+  if(optScanBtn){ optScanBtn.addEventListener('click', function(){ runOptScan(); }); }
+  if(optJournalBtn){ optJournalBtn.addEventListener('click', function(){ refreshOptJournal(); }); }
 
   setThinking(false);
   var agStick = true;

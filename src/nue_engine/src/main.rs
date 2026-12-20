@@ -12,6 +12,7 @@ mod images;
 mod mail;
 mod net;
 mod optimize;
+mod policy;
 #[allow(dead_code)]
 mod spotify;
 mod openai_compat;
@@ -4159,10 +4160,123 @@ fn handle_request(
             }
             (200, "application/json".to_string(), serde_json::to_vec(&json!({"ok": true, "model": model})).unwrap())
         }
+        // ── Windows Diagnostics, Safe Optimization & Undo Journal (M3) ────
+        ("GET", "/api/system/diagnostics") | ("GET", "/api/opt/scan") | ("POST", "/api/opt/scan") => {
+            let _ = policy::evaluate_and_audit("system_diagnostics", &json!({}), true, None);
+            let d = optimize::diagnostics();
+            (200, "application/json".to_string(), serde_json::to_vec(&d).unwrap())
+        }
+        ("GET", "/api/opt/journal") => {
+            let _ = policy::evaluate_and_audit("opt_journal", &json!({}), true, None);
+            let j = optimize::get_undo_journal();
+            (200, "application/json".to_string(), serde_json::to_vec(&j).unwrap())
+        }
+        ("POST", "/api/opt/rollback") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let _ = policy::evaluate_and_audit("opt_rollback", &payload, true, None);
+            let session_id = payload.get("session_id").and_then(|v| v.as_str());
+            let action_id = payload.get("action_id").and_then(|v| v.as_str());
+            let r = optimize::rollback_session(session_id, action_id);
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        // ── Shared Safety Policy Audit & Tier 3 Confirmation (M4) ─────────
+        ("GET", "/api/policy/audit") => {
+            let query = raw_path.split_once('?').map(|(_, q)| q).unwrap_or("");
+            let mut limit = 100usize;
+            for pair in query.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    if k == "limit" {
+                        if let Ok(n) = v.parse::<usize>() {
+                            limit = n;
+                        }
+                    }
+                }
+            }
+            let r = policy::read_recent_audit_entries(limit);
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("POST", "/api/policy/confirm") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let token = payload
+                .get("token")
+                .or_else(|| payload.get("confirm_token"))
+                .or_else(|| payload.get("confirm_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let approved = payload
+                .get("approved")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if token.is_empty() {
+                (
+                    400,
+                    "application/json".to_string(),
+                    serde_json::to_vec(&json!({"ok": false, "error": "token is required"})).unwrap(),
+                )
+            } else {
+                match policy::confirm_tier3_token(token, approved) {
+                    policy::ConfirmTokenResult::Confirmed { token, action } => (
+                        200,
+                        "application/json".to_string(),
+                        serde_json::to_vec(&json!({
+                            "ok": true,
+                            "status": "confirmed",
+                            "token": token,
+                            "action": action,
+                            "approved": true,
+                        }))
+                        .unwrap(),
+                    ),
+                    policy::ConfirmTokenResult::Denied { token, action } => (
+                        200,
+                        "application/json".to_string(),
+                        serde_json::to_vec(&json!({
+                            "ok": true,
+                            "status": "denied",
+                            "token": token,
+                            "action": action,
+                            "approved": false,
+                        }))
+                        .unwrap(),
+                    ),
+                    policy::ConfirmTokenResult::TooEarly {
+                        token,
+                        remaining_ms,
+                        required_ms,
+                    } => (
+                        409,
+                        "application/json".to_string(),
+                        serde_json::to_vec(&json!({
+                            "ok": false,
+                            "status": "too_early",
+                            "too_early": true,
+                            "token": token,
+                            "remaining_ms": remaining_ms,
+                            "required_ms": required_ms,
+                            "error": format!("Tier 3 confirmation rejected: wait at least {} ms ({} ms remaining).", required_ms, remaining_ms),
+                        }))
+                        .unwrap(),
+                    ),
+                    policy::ConfirmTokenResult::NotFound { token } => (
+                        404,
+                        "application/json".to_string(),
+                        serde_json::to_vec(&json!({
+                            "ok": false,
+                            "status": "not_found",
+                            "token": token,
+                            "error": "Confirmation token not found or expired.",
+                        }))
+                        .unwrap(),
+                    ),
+                }
+            }
+        }
         // ── Absolute full PC optimization (Nue only) ─────────────────────
         ("POST", "/api/opt/start") => {
             let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
             let allow = payload.get("allow_risky").and_then(|v| v.as_bool()).unwrap_or(false);
+            let _ = policy::evaluate_and_audit("optimize_pc", &payload, true, None);
             let id = optimize::start_job(allow);
             (200, "application/json".to_string(),
                 serde_json::to_vec(&json!({"ok": true, "id": id, "status": optimize::job_status()})).unwrap())
@@ -4191,12 +4305,14 @@ fn handle_request(
             let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
             let allow = payload.get("allow_risky").and_then(|v| v.as_bool()).unwrap_or(false);
             let plan = payload.get("plan").cloned().unwrap_or(json!({"steps": []}));
+            let _ = policy::evaluate_and_audit("opt_execute", &json!({"allow_risky": allow, "step_count": plan.get("steps").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0)}), true, None);
             let r = optimize::execute(&plan, allow);
             (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
         }
         ("POST", "/api/opt/run") => {
             let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
             let allow = payload.get("allow_risky").and_then(|v| v.as_bool()).unwrap_or(false);
+            let _ = policy::evaluate_and_audit("optimize_pc", &payload, true, None);
             let r = optimize::run(allow);
             (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
         }
@@ -4231,11 +4347,16 @@ fn handle_request(
                 .get("approved")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let ok = !confirm_id.is_empty() && cowork::submit_confirmation(confirm_id, approved);
+            let res = cowork::submit_confirmation_detailed(confirm_id, approved);
+            let status = if res.get("too_early").and_then(|v| v.as_bool()).unwrap_or(false) {
+                409
+            } else {
+                200
+            };
             (
-                200,
+                status,
                 "application/json".to_string(),
-                serde_json::to_vec(&json!({"ok": ok, "confirm_id": confirm_id, "approved": approved})).unwrap(),
+                serde_json::to_vec(&res).unwrap(),
             )
         }
         ("GET", "/api/agent/tasks") => {

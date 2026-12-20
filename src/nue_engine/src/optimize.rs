@@ -24,11 +24,15 @@
 //! proposes that is not on that list is reported as "skipped: not allowed"
 //! rather than performed.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::{app_root, run_powershell};
+use crate::{app_root, policy, run_powershell};
+
+pub const UNAVAILABLE_REASON: &str = "unavailable (permissions or hardware)";
 
 // ── configuration ──────────────────────────────────────────────────────────
 
@@ -39,6 +43,16 @@ fn opt_dir() -> std::path::PathBuf {
 
 fn journal_path() -> std::path::PathBuf {
     opt_dir().join("history.json")
+}
+
+/// Structured reversible undo journal at `%LOCALAPPDATA%\Nue App\undo_journal.json`.
+pub fn undo_journal_path() -> PathBuf {
+    crate::cowork::local_nue_app_dir().join("undo_journal.json")
+}
+
+/// Reversible quarantine root at `%LOCALAPPDATA%\Nue App\quarantine`.
+pub fn quarantine_root_dir() -> PathBuf {
+    crate::cowork::local_nue_app_dir().join("quarantine")
 }
 
 /// The only actions this engine is allowed to perform without a human in the
@@ -128,6 +142,297 @@ const CRITICAL_PROCESSES: &[&str] = &[
     "mpssvc.exe", "defender antivirus", "searchindexer.exe", "nvcontainer.exe",
     "windowsterminal.exe", "textinputhost.exe",
 ];
+
+/// Hard denylist for critical Windows processes (matches with or without `.exe`).
+pub fn is_critical_process(name: &str) -> bool {
+    if policy::is_critical_process(name) {
+        return true;
+    }
+    let trimmed = name.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let base = trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    let stem = base.strip_suffix(".exe").unwrap_or(&base);
+    CRITICAL_PROCESSES.iter().any(|&c| {
+        let cs = c.strip_suffix(".exe").unwrap_or(c);
+        base == c || stem == cs
+    })
+}
+
+/// Hard denylist for forbidden optimization actions (disabling security,
+/// Windows Update, UAC, Firewall, registry cleaners, debloat scripts).
+pub fn is_forbidden_operation(action: &str) -> bool {
+    let low = action.trim().to_ascii_lowercase();
+    const FORBIDDEN: &[&str] = &[
+        "disable_defender",
+        "disable_antivirus",
+        "disable_firewall",
+        "disable_uac",
+        "disable_windows_update",
+        "disable_malware_scanning_exclusions",
+        "registry_cleaner",
+        "clean_registry",
+        "reg_clean",
+        "debloat",
+        "debloat_windows",
+    ];
+    FORBIDDEN
+        .iter()
+        .any(|f| low == *f || low.contains(f))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuarantinedFile {
+    pub original_path: String,
+    pub quarantine_path: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UndoActionRecord {
+    pub action_id: String,
+    pub action: String,
+    pub title: String,
+    pub reversible: bool,
+    pub status: String,
+    pub rolled_back: bool,
+    pub rolled_back_at: Option<String>,
+    pub exact_change: String,
+    pub prior_state: Value,
+    pub quarantined_files: Vec<QuarantinedFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UndoSession {
+    pub session_id: String,
+    pub created_at: String,
+    pub rolled_back: bool,
+    pub rolled_back_at: Option<String>,
+    pub baseline: Value,
+    pub after: Option<Value>,
+    pub actions: Vec<UndoActionRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UndoJournal {
+    pub version: u32,
+    pub sessions: Vec<UndoSession>,
+}
+
+impl Default for UndoJournal {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            sessions: Vec::new(),
+        }
+    }
+}
+
+static UNDO_JOURNAL_LOCK: Mutex<()> = Mutex::new(());
+
+fn next_undo_id(prefix: &str) -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let n = SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+    format!("{prefix}_{}_{n}", policy::now_unix_ms())
+}
+
+pub fn load_undo_journal_from(path: &Path) -> UndoJournal {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<UndoJournal>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_undo_journal_to(path: &Path, journal: &UndoJournal) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(journal).unwrap_or_else(|_| "{}".to_string());
+    fs::write(path, text)
+}
+
+fn upsert_undo_session(session: &UndoSession) {
+    let _g = UNDO_JOURNAL_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = undo_journal_path();
+    let mut journal = load_undo_journal_from(&path);
+    if let Some(existing) = journal
+        .sessions
+        .iter_mut()
+        .find(|s| s.session_id == session.session_id)
+    {
+        *existing = session.clone();
+    } else {
+        journal.sessions.push(session.clone());
+    }
+    if journal.sessions.len() > 30 {
+        let drop_n = journal.sessions.len() - 30;
+        journal.sessions.drain(0..drop_n);
+    }
+    let _ = save_undo_journal_to(&path, &journal);
+}
+
+pub fn get_undo_journal() -> Value {
+    let _g = UNDO_JOURNAL_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = undo_journal_path();
+    let mut journal = load_undo_journal_from(&path);
+    journal.sessions.reverse();
+    json!({
+        "ok": true,
+        "path": path.to_string_lossy(),
+        "version": journal.version,
+        "sessions": journal.sessions,
+    })
+}
+
+/// Measure exact file count and byte size of a directory up to `max_depth` and `max_files`.
+fn measure_dir_bounded(dir: &Path, max_depth: usize, max_files: usize) -> (u64, u64) {
+    let mut count = 0u64;
+    let mut bytes = 0u64;
+    let mut stack: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), 0)];
+    while let Some((cur, depth)) = stack.pop() {
+        if count as usize >= max_files {
+            break;
+        }
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            if count as usize >= max_files {
+                break;
+            }
+            let p = entry.path();
+            if p.is_dir() {
+                if depth < max_depth {
+                    stack.push((p, depth + 1));
+                }
+            } else if let Ok(md) = entry.metadata() {
+                count += 1;
+                bytes = bytes.saturating_add(md.len());
+            }
+        }
+    }
+    (count, bytes)
+}
+
+/// Inspect all known-safe temp/cache directories in pure Rust (exact path, file count, byte size).
+pub fn inspect_safe_temp_dirs() -> Vec<Value> {
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut out = Vec::new();
+    for dir in safe_temp_dirs() {
+        let key = dir.to_string_lossy().to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        let (file_count, size_bytes) = measure_dir_bounded(&dir, 2, 10_000);
+        out.push(json!({
+            "path": dir.to_string_lossy(),
+            "exists": dir.is_dir(),
+            "file_count": file_count,
+            "size_bytes": size_bytes,
+            "size_mb": ((size_bytes as f64 / 1_048_576.0) * 10.0).round() / 10.0,
+        }));
+    }
+    out
+}
+
+/// Parse the active power scheme GUID and friendly name from `powercfg /getactivescheme`.
+fn parse_power_scheme(raw: &str) -> (Option<String>, Option<String>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    let guid = trimmed
+        .split_whitespace()
+        .find(|tok| {
+            let t = tok.trim_matches(|c: char| !c.is_ascii_hexdigit() && c != '-');
+            t.len() == 36
+                && t.chars().filter(|&c| c == '-').count() == 4
+                && t.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        })
+        .map(|s| s.trim_matches(|c: char| !c.is_ascii_hexdigit() && c != '-').to_string());
+    let name = trimmed
+        .rfind('(')
+        .and_then(|start| trimmed[start + 1..].find(')').map(|end| trimmed[start + 1..start + 1 + end].trim().to_string()))
+        .filter(|s| !s.is_empty());
+    (guid, name)
+}
+
+/// Move top-level files from `source_dir` into `quarantine_dir` reversibly,
+/// returning all moved file records (never permanently deleting!).
+pub fn quarantine_dir_into(
+    source_dir: &Path,
+    quarantine_dir: &Path,
+    max_files: usize,
+) -> Vec<QuarantinedFile> {
+    let mut moved = Vec::new();
+    if !source_dir.is_dir() {
+        return moved;
+    }
+    let src_str = source_dir.to_string_lossy().to_ascii_lowercase();
+    if forbidden_dirs()
+        .iter()
+        .any(|f| {
+            let fl = f.to_ascii_lowercase();
+            src_str == fl || (fl.starts_with("c:\\windows\\system32") && src_str.starts_with(&fl))
+        })
+    {
+        return moved;
+    }
+    if fs::create_dir_all(quarantine_dir).is_err() {
+        return moved;
+    }
+    let Ok(rd) = fs::read_dir(source_dir) else {
+        return moved;
+    };
+    for (idx, entry) in rd.flatten().enumerate() {
+        if moved.len() >= max_files {
+            break;
+        }
+        let orig = entry.path();
+        if !orig.is_file() {
+            continue;
+        }
+        let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        let fname = entry.file_name().to_string_lossy().to_string();
+        let dest = quarantine_dir.join(format!("{idx}_{fname}"));
+        let ok = if fs::rename(&orig, &dest).is_ok() {
+            true
+        } else if fs::copy(&orig, &dest).is_ok() {
+            if fs::remove_file(&orig).is_ok() {
+                true
+            } else {
+                let _ = fs::remove_file(&dest);
+                false
+            }
+        } else {
+            false
+        };
+        if ok {
+            moved.push(QuarantinedFile {
+                original_path: orig.to_string_lossy().to_string(),
+                quarantine_path: dest.to_string_lossy().to_string(),
+                size_bytes,
+            });
+        }
+    }
+    moved
+}
+
+/// Validate that a startup registry path is strictly an allowlisted Windows Run key.
+fn is_allowed_startup_reg_path(path: &str) -> bool {
+    let norm = path.trim().replace('/', "\\").to_ascii_lowercase();
+    matches!(
+        norm.as_str(),
+        r"hkcu:\software\microsoft\windows\currentversion\run"
+            | r"hklm:\software\microsoft\windows\currentversion\run"
+            | r"hklm:\software\wow6432node\microsoft\windows\currentversion\run"
+    )
+}
 
 /// Directories that are safe to clean. Personal folders are never touched.
 fn safe_temp_dirs() -> Vec<std::path::PathBuf> {
@@ -290,6 +595,7 @@ fn ps_json_timed(label: &str, script: &str, secs: u64) -> Value {
     }
 }
 
+#[allow(dead_code)]
 fn dir_size(path: &std::path::Path) -> u64 {
     let mut total = 0u64;
     if let Ok(entries) = fs::read_dir(path) {
@@ -778,16 +1084,634 @@ pub fn chrono_now() -> String {
     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+// ── Read-only Windows Diagnostics (GET /api/system/diagnostics & /api/opt/scan) ─
+
+/// Fast comparable baseline snapshot used before & after applying optimizations.
+pub fn quick_metrics_snapshot() -> Value {
+    let temp_dirs = inspect_safe_temp_dirs();
+    let temp_bytes: u64 = temp_dirs
+        .iter()
+        .filter_map(|d| d.get("size_bytes").and_then(|v| v.as_u64()))
+        .sum();
+    let temp_files: u64 = temp_dirs
+        .iter()
+        .filter_map(|d| d.get("file_count").and_then(|v| v.as_u64()))
+        .sum();
+
+    let script = r#"
+$os = try { Get-CimInstance Win32_OperatingSystem -ErrorAction Stop } catch { $null }
+$cs = try { Get-CimInstance Win32_ComputerSystem -ErrorAction Stop } catch { $null }
+$cpuLoad = $null
+try { $cpuLoad = [double](Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object -Property LoadPercentage -Average).Average } catch { $cpuLoad = $null }
+$ramTotal = if($cs){ [math]::Round($cs.TotalPhysicalMemory/1GB, 2) } else { $null }
+$ramFree = if($os){ [math]::Round($os.FreePhysicalMemory/1MB, 2) } else { $null }
+$ramUsed = if($null -ne $ramTotal -and $null -ne $ramFree){ [math]::Round(($ramTotal - $ramFree), 2) } else { $null }
+$disks = @(try { Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction Stop | ForEach-Object {
+  $sz = [math]::Round($_.Size/1GB, 2)
+  $fr = [math]::Round($_.FreeSpace/1GB, 2)
+  [pscustomobject]@{ drive=$_.DeviceID; size_gb=$sz; free_gb=$fr; free_pct=$(if($sz -gt 0){[math]::Round($fr/$sz*100,1)}else{$null}) }
+} } catch { @() })
+$startup = 0
+foreach($p in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run')){
+  try {
+    if(Test-Path $p){
+      $startup += ((Get-ItemProperty $p -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | Measure-Object).Count
+    }
+  } catch {}
+}
+$plan = ''
+try { $plan = (powercfg /getactivescheme 2>$null) -join ' ' } catch { $plan = '' }
+[pscustomobject]@{
+  cpu_load_pct=$cpuLoad
+  ram_total_gb=$ramTotal
+  ram_used_gb=$ramUsed
+  ram_free_gb=$ramFree
+  disks=$disks
+  startup_entries=$startup
+  power_plan_raw=$plan
+} | ConvertTo-Json -Depth 4
+"#;
+    let snap = ps_json_timed("quick-metrics", script, 25);
+    let ram_total = snap.get("ram_total_gb").and_then(|v| v.as_f64());
+    let ram_free = snap.get("ram_free_gb").and_then(|v| v.as_f64());
+    let ram_used = snap.get("ram_used_gb").and_then(|v| v.as_f64());
+    let ram_free_pct = match (ram_total, ram_free) {
+        (Some(t), Some(f)) if t > 0.0 => Some(((f / t * 100.0) * 10.0).round() / 10.0),
+        _ => None,
+    };
+    let disks = snap.get("disks").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let disk_free_gb: Option<f64> = if disks.is_empty() {
+        None
+    } else {
+        let sum: f64 = disks
+            .iter()
+            .filter_map(|d| d.get("free_gb").and_then(|v| v.as_f64()))
+            .sum();
+        Some((sum * 100.0).round() / 100.0)
+    };
+    let power_raw = snap
+        .get("power_plan_raw")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let (power_guid, power_name) = parse_power_scheme(power_raw);
+
+    json!({
+        "collected_at": chrono_now(),
+        "cpu_load_pct": snap.get("cpu_load_pct").cloned().unwrap_or(Value::Null),
+        "ram_total_gb": ram_total,
+        "ram_used_gb": ram_used,
+        "ram_free_gb": ram_free,
+        "ram_free_pct": ram_free_pct,
+        "disk_free_gb": disk_free_gb,
+        "disks": disks,
+        "temp_cache_bytes": temp_bytes,
+        "temp_cache_mb": ((temp_bytes as f64 / 1_048_576.0) * 10.0).round() / 10.0,
+        "temp_cache_files": temp_files,
+        "startup_entries": snap.get("startup_entries").cloned().unwrap_or(Value::Null),
+        "power_plan_guid": power_guid,
+        "power_plan_name": power_name,
+        "power_plan_raw": if power_raw.trim().is_empty() { Value::Null } else { json!(power_raw.trim()) },
+    })
+}
+
+/// Compare two comparable snapshots and classify metrics into `improved` vs `unchanged_or_unimproved`.
+pub fn compute_deltas(before: &Value, after: &Value) -> Value {
+    let mut deltas = serde_json::Map::new();
+    let mut improved: Vec<Value> = Vec::new();
+    let mut unchanged_or_unimproved: Vec<Value> = Vec::new();
+
+    let metrics: &[(&str, &str, bool, f64)] = &[
+        ("ram_free_gb", "GB", false, 0.02),
+        ("disk_free_gb", "GB", false, 0.01),
+        ("temp_cache_mb", "MB", true, 0.1),
+        ("temp_cache_files", "files", true, 1.0),
+        ("startup_entries", "entries", true, 1.0),
+        ("cpu_load_pct", "%", true, 2.0),
+    ];
+
+    for (key, unit, lower_is_better, min_meaningful) in metrics {
+        let b = before.get(*key).and_then(|v| v.as_f64());
+        let a = after.get(*key).and_then(|v| v.as_f64());
+        match (b, a) {
+            (Some(bv), Some(av)) => {
+                let diff = ((av - bv) * 100.0).round() / 100.0;
+                deltas.insert((*key).to_string(), json!(diff));
+                let is_better = if *lower_is_better {
+                    (bv - av) >= *min_meaningful
+                } else {
+                    (av - bv) >= *min_meaningful
+                };
+                let row = json!({
+                    "metric": key,
+                    "unit": unit,
+                    "before": bv,
+                    "after": av,
+                    "delta": diff,
+                });
+                if is_better {
+                    improved.push(row);
+                } else {
+                    unchanged_or_unimproved.push(row);
+                }
+            }
+            _ => {
+                deltas.insert((*key).to_string(), Value::Null);
+                unchanged_or_unimproved.push(json!({
+                    "metric": key,
+                    "unit": unit,
+                    "before": b,
+                    "after": a,
+                    "delta": Value::Null,
+                    "note": UNAVAILABLE_REASON,
+                }));
+            }
+        }
+    }
+
+    let before_plan = before.get("power_plan_name").and_then(|v| v.as_str());
+    let after_plan = after.get("power_plan_name").and_then(|v| v.as_str());
+    if before_plan != after_plan {
+        deltas.insert(
+            "power_plan_changed".to_string(),
+            json!({"before": before_plan, "after": after_plan}),
+        );
+        improved.push(json!({
+            "metric": "power_plan",
+            "before": before_plan,
+            "after": after_plan,
+        }));
+    }
+
+    json!({
+        "deltas": Value::Object(deltas),
+        "improved": improved,
+        "unchanged_or_unimproved": unchanged_or_unimproved,
+    })
+}
+
+/// Comprehensive, strictly read-only Windows diagnostics for `GET /api/system/diagnostics`
+/// and `/api/opt/scan`. Never fabricates unavailable readings.
+pub fn diagnostics() -> Value {
+    let started = Instant::now();
+
+    let h_core = par(|| ps_json_timed("diag-core", r#"
+$os = try { Get-CimInstance Win32_OperatingSystem -ErrorAction Stop } catch { $null }
+$cs = try { Get-CimInstance Win32_ComputerSystem -ErrorAction Stop } catch { $null }
+$cpu = try { Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1 } catch { $null }
+$gpus = @(try { Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object {
+  [pscustomobject]@{
+    name=$_.Name
+    driver=$_.DriverVersion
+    vram_mb=$(if($_.AdapterRAM){[int]($_.AdapterRAM/1MB)}else{$null})
+    mode=$_.VideoModeDescription
+  }
+} } catch { @() })
+$disks = @(try { Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction Stop | ForEach-Object {
+  $sz = [math]::Round($_.Size/1GB, 2)
+  $fr = [math]::Round($_.FreeSpace/1GB, 2)
+  [pscustomobject]@{
+    drive=$_.DeviceID
+    size_gb=$sz
+    free_gb=$fr
+    used_gb=[math]::Round(($sz - $fr), 2)
+    free_pct=$(if($sz -gt 0){[math]::Round($fr/$sz*100, 1)}else{$null})
+    fs=$_.FileSystem
+  }
+} } catch { @() })
+$bat = $null
+try {
+  $b = Get-CimInstance Win32_Battery -ErrorAction Stop | Select-Object -First 1
+  if($b){
+    $bat = [pscustomobject]@{
+      present=$true
+      charge_pct=$b.EstimatedChargeRemaining
+      status_code=$b.BatteryStatus
+      estimated_run_minutes=$b.EstimatedRunTime
+    }
+  }
+} catch { $bat = $null }
+$commitLimit = if($os -and $os.TotalVirtualMemorySize){ [math]::Round($os.TotalVirtualMemorySize/1MB, 2) } else { $null }
+$commitFree = if($os -and $os.FreeVirtualMemory){ [math]::Round($os.FreeVirtualMemory/1MB, 2) } else { $null }
+$commitUsed = if($null -ne $commitLimit -and $null -ne $commitFree){ [math]::Round(($commitLimit - $commitFree), 2) } else { $null }
+$ramTotal = if($cs){ [math]::Round($cs.TotalPhysicalMemory/1GB, 2) } else { $null }
+$ramFree = if($os){ [math]::Round($os.FreePhysicalMemory/1MB, 2) } else { $null }
+$ramUsed = if($null -ne $ramTotal -and $null -ne $ramFree){ [math]::Round(($ramTotal - $ramFree), 2) } else { $null }
+$planRaw = ''
+try { $planRaw = (powercfg /getactivescheme 2>$null) -join ' ' } catch { $planRaw = '' }
+[pscustomobject]@{
+  os=$(if($os){ $os.Caption }else{ $null })
+  os_version=$(if($os){ $os.Version }else{ $null })
+  os_build=$(if($os){ $os.BuildNumber }else{ $null })
+  cpu_model=$(if($cpu){ $cpu.Name }else{ $null })
+  cpu_load_pct=$(if($cpu){ $cpu.LoadPercentage }else{ $null })
+  cpu_physical_cores=$(if($cpu){ $cpu.NumberOfCores }else{ $null })
+  cpu_logical_cores=$(if($cpu){ $cpu.NumberOfLogicalProcessors }else{ $null })
+  cpu_max_mhz=$(if($cpu){ $cpu.MaxClockSpeed }else{ $null })
+  ram_total_gb=$ramTotal
+  ram_used_gb=$ramUsed
+  ram_free_gb=$ramFree
+  ram_commit_used_gb=$commitUsed
+  ram_commit_limit_gb=$commitLimit
+  disks=$disks
+  gpus=$gpus
+  battery=$bat
+  power_plan_raw=$planRaw
+} | ConvertTo-Json -Depth 5
+"#, 35));
+
+    let h_procs = par(|| ps_json_timed("diag-procs", r#"
+$out = @(Get-Process -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First 25 | ForEach-Object {
+  $p = $null
+  $verified = $false
+  try {
+    if($_.Path){
+      $p = $_.Path
+      $verified = Test-Path -LiteralPath $p
+    }
+  } catch { $p = $null; $verified = $false }
+  $cpuPct = $null
+  try {
+    if($null -ne $_.CPU -and $_.StartTime){
+      $elapsed = [math]::Max(1, ((Get-Date) - $_.StartTime).TotalSeconds)
+      $cpuPct = [math]::Round(($_.CPU * 100.0) / $elapsed, 1)
+    }
+  } catch { $cpuPct = $null }
+  [pscustomobject]@{
+    name=$_.ProcessName
+    pid=$_.Id
+    ram_mb=[math]::Round($_.WorkingSet64/1MB, 1)
+    cpu_pct=$cpuPct
+    executable_path=$p
+    path_verified=$verified
+    window=([bool]$_.MainWindowTitle)
+  }
+})
+$out | ConvertTo-Json -Depth 3
+"#, 25));
+
+    let h_startup_svc = par(|| ps_json_timed("diag-startup-svc", r#"
+$run = @()
+foreach($p in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run')){
+  if(Test-Path $p){
+    (Get-ItemProperty $p -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | ForEach-Object {
+      $cmd = [string]$_.Value
+      $third = ($cmd -notmatch '(?i)Microsoft|WindowsApps|SecurityHealth|Windows Defender')
+      $run += [pscustomobject]@{ source=$p; name=$_.Name; command=$cmd; third_party=$third }
+    }
+  }
+}
+$svcs = @(try { Get-CimInstance Win32_Service -ErrorAction Stop } catch { @() })
+$autoRunning = @($svcs | Where-Object { $_.StartMode -eq 'Auto' -and $_.State -eq 'Running' })
+$autoStopped = @($svcs | Where-Object { $_.StartMode -eq 'Auto' -and $_.State -ne 'Running' })
+$runningAll = @($svcs | Where-Object { $_.State -eq 'Running' })
+[pscustomobject]@{
+  run_entries=$run
+  startup_folders=@(
+    [pscustomobject]@{ path="$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup"; count=(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup" -ErrorAction SilentlyContinue | Measure-Object).Count },
+    [pscustomobject]@{ path="$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup"; count=(Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup" -ErrorAction SilentlyContinue | Measure-Object).Count }
+  )
+  services_summary=[pscustomobject]@{
+    total=$svcs.Count
+    running_total=$runningAll.Count
+    running_auto=$autoRunning.Count
+    stopped_auto=$autoStopped.Count
+    sample_running=@($autoRunning | Select-Object -First 15 | ForEach-Object { [pscustomobject]@{ name=$_.Name; display=$_.DisplayName; pid=$_.ProcessId } })
+  }
+} | ConvertTo-Json -Depth 5
+"#, 30));
+
+    let h_sec_events = par(|| ps_json_timed("diag-sec-events", r#"
+$def = $null
+try {
+  $mp = Get-MpComputerStatus -ErrorAction Stop
+  $def = [pscustomobject]@{
+    antivirus_enabled=$mp.AntivirusEnabled
+    realtime_protection_enabled=$mp.RealTimeProtectionEnabled
+    behavior_monitor_enabled=$mp.BehaviorMonitorEnabled
+    quick_scan_age=$mp.QuickScanAge
+  }
+} catch { $def = $null }
+$defSvc = try { [string](Get-Service WinDefend -ErrorAction Stop).Status } catch { $null }
+$wuSvc = try { [string](Get-Service wuauserv -ErrorAction Stop).Status } catch { $null }
+$pendingReboot = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+$lastHotfix = try { (Get-HotFix -ErrorAction Stop | Sort-Object InstalledOn -Descending | Select-Object -First 1) | Select-Object HotFixID,Description } catch { $null }
+$sysErrs = @(try {
+  Get-WinEvent -FilterHashtable @{LogName='System'; Level=1,2; StartTime=(Get-Date).AddDays(-7)} -MaxEvents 40 -ErrorAction Stop |
+    Group-Object Id | Sort-Object Count -Descending | Select-Object -First 10 | ForEach-Object {
+      [pscustomobject]@{ id=$_.Name; count=$_.Count; source=($_.Group | Select-Object -First 1).ProviderName }
+    }
+} catch { @() })
+$appErrs = @(try {
+  Get-WinEvent -FilterHashtable @{LogName='Application'; Level=1,2; StartTime=(Get-Date).AddDays(-7)} -MaxEvents 40 -ErrorAction Stop |
+    Group-Object Id | Sort-Object Count -Descending | Select-Object -First 8 | ForEach-Object {
+      [pscustomobject]@{ id=$_.Name; count=$_.Count; source=($_.Group | Select-Object -First 1).ProviderName }
+    }
+} catch { @() })
+[pscustomobject]@{
+  defender=$def
+  defender_service=$defSvc
+  windows_update_service=$wuSvc
+  pending_reboot=$pendingReboot
+  last_hotfix=$lastHotfix
+  system_errors=$sysErrs
+  application_errors=$appErrs
+} | ConvertTo-Json -Depth 5
+"#, 30));
+
+    let temp_cache_dirs = inspect_safe_temp_dirs();
+    let core = h_core.join().unwrap_or(Value::Null);
+    let raw_procs = h_procs.join().unwrap_or(Value::Null);
+    let startup_svc = h_startup_svc.join().unwrap_or(Value::Null);
+    let sec_events = h_sec_events.join().unwrap_or(Value::Null);
+
+    let mut unavailable_fields: Vec<Value> = Vec::new();
+    let mut mark_unavailable = |field: &str| {
+        unavailable_fields.push(json!({ "field": field, "status": UNAVAILABLE_REASON }));
+    };
+
+    let cpu_load = core.get("cpu_load_pct").cloned().unwrap_or(Value::Null);
+    if cpu_load.is_null() {
+        mark_unavailable("cpu.load_pct");
+    }
+    let gpus = core.get("gpus").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    if gpus.is_empty() {
+        mark_unavailable("gpus");
+    }
+    let battery_val = core.get("battery").cloned().unwrap_or(Value::Null);
+    let battery = if battery_val.is_null() {
+        mark_unavailable("battery");
+        json!({
+            "present": false,
+            "charge_pct": Value::Null,
+            "status": UNAVAILABLE_REASON,
+        })
+    } else {
+        battery_val
+    };
+    let power_raw = core
+        .get("power_plan_raw")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let (power_guid, power_name) = parse_power_scheme(power_raw);
+    if power_guid.is_none() {
+        mark_unavailable("power_plan");
+    }
+
+    let defender_val = sec_events.get("defender").cloned().unwrap_or(Value::Null);
+    if defender_val.is_null() {
+        mark_unavailable("security_and_updates.defender");
+    }
+
+    let top_processes: Vec<Value> = raw_procs
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut p| {
+            let nm = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            p["critical"] = json!(is_critical_process(nm));
+            if p.get("executable_path").map(|v| v.is_null()).unwrap_or(true) {
+                p["executable_path_note"] = json!(UNAVAILABLE_REASON);
+            }
+            p
+        })
+        .collect();
+
+    let total_temp_bytes: u64 = temp_cache_dirs
+        .iter()
+        .filter_map(|d| d.get("size_bytes").and_then(|v| v.as_u64()))
+        .sum();
+    let total_temp_files: u64 = temp_cache_dirs
+        .iter()
+        .filter_map(|d| d.get("file_count").and_then(|v| v.as_u64()))
+        .sum();
+
+    let disks = core.get("disks").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let disk_free_gb: Option<f64> = if disks.is_empty() {
+        None
+    } else {
+        Some(
+            (disks
+                .iter()
+                .filter_map(|d| d.get("free_gb").and_then(|v| v.as_f64()))
+                .sum::<f64>()
+                * 100.0)
+                .round()
+                / 100.0,
+        )
+    };
+    let ram_total = core.get("ram_total_gb").and_then(|v| v.as_f64());
+    let ram_free = core.get("ram_free_gb").and_then(|v| v.as_f64());
+    let ram_used = core.get("ram_used_gb").and_then(|v| v.as_f64());
+    let ram_free_pct = match (ram_total, ram_free) {
+        (Some(t), Some(f)) if t > 0.0 => Some(((f / t * 100.0) * 10.0).round() / 10.0),
+        _ => None,
+    };
+    let run_entries = startup_svc
+        .get("run_entries")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let baseline_snapshot = json!({
+        "collected_at": chrono_now(),
+        "cpu_load_pct": cpu_load,
+        "ram_total_gb": ram_total,
+        "ram_used_gb": ram_used,
+        "ram_free_gb": ram_free,
+        "ram_free_pct": ram_free_pct,
+        "disk_free_gb": disk_free_gb,
+        "temp_cache_bytes": total_temp_bytes,
+        "temp_cache_mb": ((total_temp_bytes as f64 / 1_048_576.0) * 10.0).round() / 10.0,
+        "temp_cache_files": total_temp_files,
+        "startup_entries": run_entries.len(),
+        "power_plan_guid": power_guid,
+        "power_plan_name": power_name,
+    });
+
+    // Build synthetic analysis shape so `identify()` generates full ranked findings
+    let synth_analysis = json!({
+        "hardware": {
+            "ram_total_gb": ram_total.unwrap_or(0.0),
+            "ram_free_gb": ram_free.unwrap_or(0.0),
+            "pagefile": [{"name": "system"}],
+            "disks": disks,
+        },
+        "storage": {
+            "cleanable": temp_cache_dirs,
+            "recycle_bin_mb": 0.0,
+            "storage_sense": -1,
+            "virtual_disks": [],
+            "largest_folders": [],
+        },
+        "startup": {
+            "run_entries": run_entries,
+            "scheduled_tasks": [],
+        },
+        "gaming": {
+            "power_plan": power_raw,
+            "overlays_running": [],
+        },
+        "processes": top_processes,
+        "events": {
+            "system_errors": sec_events.get("system_errors").cloned().unwrap_or(json!([])),
+            "application_errors": sec_events.get("application_errors").cloned().unwrap_or(json!([])),
+        },
+        "windows_health": {
+            "defender": {
+                "AntivirusEnabled": defender_val.get("antivirus_enabled").cloned().unwrap_or(Value::Null),
+            },
+            "windows_updates_pending": -1,
+        },
+    });
+    let ranked_findings = identify(&synth_analysis);
+
+    json!({
+        "ok": true,
+        "read_only": true,
+        "collected_at": chrono_now(),
+        "duration_ms": started.elapsed().as_millis(),
+        "cpu": {
+            "model": core.get("cpu_model").cloned().unwrap_or(Value::Null),
+            "load_pct": cpu_load,
+            "physical_cores": core.get("cpu_physical_cores").cloned().unwrap_or(Value::Null),
+            "logical_cores": core.get("cpu_logical_cores").cloned().unwrap_or(Value::Null),
+            "max_mhz": core.get("cpu_max_mhz").cloned().unwrap_or(Value::Null),
+        },
+        "ram": {
+            "total_gb": ram_total,
+            "used_gb": ram_used,
+            "free_gb": ram_free,
+            "free_pct": ram_free_pct,
+            "commit_used_gb": core.get("ram_commit_used_gb").cloned().unwrap_or(Value::Null),
+            "commit_limit_gb": core.get("ram_commit_limit_gb").cloned().unwrap_or(Value::Null),
+        },
+        "disks": disks,
+        "gpus": if gpus.is_empty() { json!(UNAVAILABLE_REASON) } else { Value::Array(gpus) },
+        "battery": battery,
+        "top_processes": top_processes,
+        "startup_entries": {
+            "run_entries": run_entries,
+            "startup_folders": startup_svc.get("startup_folders").cloned().unwrap_or(json!([])),
+        },
+        "services_summary": startup_svc.get("services_summary").cloned().unwrap_or(Value::Null),
+        "temp_cache_dirs": temp_cache_dirs,
+        "power_plan": {
+            "active_guid": power_guid,
+            "active_name": power_name,
+            "raw": if power_raw.trim().is_empty() { Value::Null } else { json!(power_raw.trim()) },
+            "status": if power_guid.is_none() { json!(UNAVAILABLE_REASON) } else { json!("ok") },
+        },
+        "security_and_updates": {
+            "defender": if defender_val.is_null() { json!(UNAVAILABLE_REASON) } else { defender_val },
+            "defender_service": sec_events.get("defender_service").cloned().unwrap_or(Value::Null),
+            "windows_update_service": sec_events.get("windows_update_service").cloned().unwrap_or(Value::Null),
+            "pending_reboot": sec_events.get("pending_reboot").cloned().unwrap_or(Value::Null),
+            "last_hotfix": sec_events.get("last_hotfix").cloned().unwrap_or(Value::Null),
+        },
+        "recent_event_errors": {
+            "system_errors": sec_events.get("system_errors").cloned().unwrap_or(json!([])),
+            "application_errors": sec_events.get("application_errors").cloned().unwrap_or(json!([])),
+        },
+        "unavailable_fields": unavailable_fields,
+        "baseline": baseline_snapshot,
+        "findings": ranked_findings,
+    })
+}
+
 // ── 02 IDENTIFY ────────────────────────────────────────────────────────────
 
-/// Rule-based findings. These are computed from the measurements, so they are
-/// available even when no LLM can be reached.
+/// Rule-based ranked findings with evidence, risk tier, reversibility, exact
+/// change, and side effects. Computed deterministically from real measurements.
 pub fn identify(analysis: &Value) -> Vec<Value> {
     let mut findings: Vec<Value> = Vec::new();
+    let mut seq = 0usize;
     let mut add = |module: &str, severity: &str, title: &str, detail: String, action: &str| {
+        seq += 1;
+        let is_allowed_action = ALLOWED_ACTIONS.contains(&action) && !is_forbidden_operation(action);
+        let (risk_tier, reversible, expected_impact, exact_change, side_effects, confidence) = match action {
+            "clear_user_temp" | "clear_windows_temp" | "clear_browser_cache" | "clear_error_reports" => (
+                policy::RiskTier::Tier2UndoableState.as_str(),
+                true,
+                "Reclaim disk space by quarantining stale temporary/cache files",
+                "Move files from known-safe temp/cache folders into %LOCALAPPDATA%\\Nue App\\quarantine\\<session_id>",
+                "Apps may rebuild cache on next launch; files stay restorable via Rollback",
+                0.95f64,
+            ),
+            "disable_startup_entry" => (
+                policy::RiskTier::Tier2UndoableState.as_str(),
+                true,
+                "Reduce boot time and background RAM usage",
+                "Remove third-party Run registry value after recording exact prior command in undo_journal.json",
+                "Selected app will no longer auto-start at sign-in until rolled back",
+                0.85f64,
+            ),
+            "set_power_plan_best_performance" | "set_power_plan_balanced" => (
+                policy::RiskTier::Tier2UndoableState.as_str(),
+                true,
+                "Adjust CPU frequency/power policy for target workload",
+                "Record active power scheme GUID in undo_journal.json and switch via powercfg /setactive",
+                "Higher performance increases heat/fan noise; Balanced reduces idle power draw",
+                0.82f64,
+            ),
+            "set_public_dns" | "flush_dns" => (
+                policy::RiskTier::Tier2UndoableState.as_str(),
+                true,
+                "Lower DNS resolution latency",
+                "Back up current adapter DNS servers in undo_journal.json and apply public resolver / flush cache",
+                "Local corporate/router split-horizon DNS names may require rollback",
+                0.78f64,
+            ),
+            "enable_storage_sense" | "disable_visual_effects" | "enable_hags" => (
+                policy::RiskTier::Tier2UndoableState.as_str(),
+                true,
+                "Improve responsiveness or ongoing storage hygiene",
+                "Record prior registry value in undo_journal.json before updating setting",
+                "Visual effects change desktop animations; HAGS requires reboot",
+                0.80f64,
+            ),
+            "empty_recycle_bin" | "compact_vhds" | "check_windows_updates" => (
+                policy::RiskTier::Tier3IrreversibleExternal.as_str(),
+                false,
+                "Free substantial disk space or apply pending OS patches",
+                "Requires explicit Tier 3 confirmation with 3-second review pause",
+                "Permanent deletion (Recycle Bin) or system update installation cannot be automatically undone",
+                0.88f64,
+            ),
+            _ => (
+                policy::RiskTier::Tier0Observe.as_str(),
+                false,
+                "Advisory diagnostic finding — manual review recommended",
+                "No automatic system mutation; user reviews evidence and decides",
+                "None (read-only observation)",
+                0.75f64,
+            ),
+        };
+        let rank_score: u32 = match severity {
+            "high" => 300,
+            "medium" => 200,
+            _ => 100,
+        } + if reversible && is_allowed_action { 40 } else { 0 };
+
         findings.push(json!({
-            "module": module, "severity": severity, "finding": title,
-            "detail": detail, "suggested_action": action
+            "id": format!("finding_{module}_{seq}"),
+            "title": title,
+            "category": module,
+            "expected_impact": expected_impact,
+            "evidence": detail,
+            "risk_tier": risk_tier,
+            "confidence": confidence,
+            "reversible": reversible,
+            "exact_change": exact_change,
+            "side_effects": side_effects,
+            "rank_score": rank_score,
+            "action": if is_allowed_action { json!(action) } else { Value::Null },
+            // Backward-compatible fields preserved for existing callers & tests
+            "module": module,
+            "severity": severity,
+            "finding": title,
+            "detail": detail,
+            "suggested_action": action,
         }));
     };
 
@@ -839,7 +1763,7 @@ pub fn identify(analysis: &Value) -> Vec<Value> {
                     add("storage", "medium",
                         &format!("{} can be cleaned", r.get("path").and_then(|v| v.as_str()).unwrap_or("?")),
                         format!("{} of temporary/cache files.", human((mb * 1048576.0) as u64)),
-                        "clear temporary files and caches");
+                        "clear_user_temp");
                 }
             }
         }
@@ -1063,6 +1987,11 @@ pub fn identify(analysis: &Value) -> Vec<Value> {
         }
     }
 
+    findings.sort_by(|a, b| {
+        let sa = a.get("rank_score").and_then(|v| v.as_u64()).unwrap_or(0);
+        let sb = b.get("rank_score").and_then(|v| v.as_u64()).unwrap_or(0);
+        sb.cmp(&sa)
+    });
     findings
 }
 
@@ -1369,14 +2298,32 @@ fn match_braces(text: &str, start: usize) -> Option<&str> {
 
 // ── 04 EXECUTE ─────────────────────────────────────────────────────────────
 
-/// Apply the plan. Only allow-listed actions run, every change is journaled
-/// with its rollback, and a restore point is created first.
+/// Apply the plan. Only allow-listed, non-forbidden actions run; every
+/// reversible change is pre-written to `%LOCALAPPDATA%\Nue App\undo_journal.json`,
+/// temp/cache cleanup quarantines files reversibly instead of permanent deletion,
+/// and comparable before/after measurements + deltas are returned.
 pub fn execute(plan: &Value, allow_risky: bool) -> Value {
     let _ = fs::create_dir_all(opt_dir());
     let mut log: Vec<Value> = Vec::new();
     let mut skipped: Vec<Value> = Vec::new();
 
     let steps = plan.get("steps").and_then(|s| s.as_array()).cloned().unwrap_or_default();
+
+    // Measure comparable baseline BEFORE touching anything.
+    job_set("04 EXECUTE", 50, "Measuring baseline metrics before applying changes...");
+    let before = quick_metrics_snapshot();
+
+    let session_id = next_undo_id("opt");
+    let mut undo_session = UndoSession {
+        session_id: session_id.clone(),
+        created_at: chrono_now(),
+        rolled_back: false,
+        rolled_back_at: None,
+        baseline: before.clone(),
+        after: None,
+        actions: Vec::new(),
+    };
+    upsert_undo_session(&undo_session);
 
     // Rule 9 + rule 7: a restore point before anything is touched.
     job_set("04 EXECUTE", 52, "Taking a system restore point...");
@@ -1397,17 +2344,60 @@ pub fn execute(plan: &Value, allow_risky: bool) -> Value {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
+        // Hard denylist: never disable Defender/UAC/Firewall/Windows Update or run registry cleaners/debloat.
+        if is_forbidden_operation(action) {
+            policy::audit_outcome(
+                action,
+                policy::RiskTier::Blocked,
+                "blocked",
+                false,
+                "forbidden_optimization_action",
+                &step,
+            );
+            skipped.push(json!({"title": title, "action": action, "reason": "blocked: disabling Windows security/updates or running registry cleaners is forbidden"}));
+            continue;
+        }
         if !ALLOWED_ACTIONS.contains(&action) {
             skipped.push(json!({"title": title, "action": action, "reason": "not in the allowed action list"}));
             continue;
         }
-        // Rule 4: never disable security features, no matter what the plan says.
-        if action.starts_with("disable_") {
-            skipped.push(json!({"title": title, "action": action, "reason": "disabling Windows features is never performed"}));
-            continue;
+        // Hard denylist for critical Windows processes.
+        if action == "stop_background_process" {
+            let proc_name = step.get("process").and_then(|v| v.as_str()).unwrap_or("");
+            if is_critical_process(proc_name) {
+                policy::audit_outcome(
+                    action,
+                    policy::RiskTier::Blocked,
+                    "blocked",
+                    false,
+                    "critical_windows_process_denylist",
+                    &step,
+                );
+                skipped.push(json!({"title": title, "action": action, "reason": format!("blocked: '{proc_name}' is a critical Windows process and cannot be terminated")}));
+                continue;
+            }
         }
         if needs_permission && !allow_risky && risk != "low" {
-            skipped.push(json!({"title": title, "action": action, "reason": "needs the user's permission (run with --allow-risky)"}));
+            skipped.push(json!({"title": title, "action": action, "reason": "needs the user's permission (run with allow_risky=true)"}));
+            continue;
+        }
+
+        // Policy evaluation + audit trail for each executed optimization step.
+        let confirm_tok = step.get("confirm_token").and_then(|v| v.as_str());
+        let eval = policy::evaluate_and_audit(action, &step, true, confirm_tok);
+        if eval.decision == policy::PolicyDecision::Block {
+            skipped.push(json!({"title": title, "action": action, "reason": eval.reason}));
+            continue;
+        }
+        if eval.decision == policy::PolicyDecision::RequireTier3Review {
+            skipped.push(json!({
+                "title": title,
+                "action": action,
+                "reason": eval.reason,
+                "risk_tier": eval.risk_tier.as_str(),
+                "confirm_token": eval.confirm_token,
+                "review_delay_ms": eval.review_delay_ms,
+            }));
             continue;
         }
 
@@ -1423,111 +2413,234 @@ pub fn execute(plan: &Value, allow_risky: bool) -> Value {
             &format!("Applying: {title}"),
         );
 
-        let result = perform(action, &step);
+        let action_id = next_undo_id("act");
+        // Pre-write pending undo record BEFORE mutating state.
+        let mut undo_rec = UndoActionRecord {
+            action_id: action_id.clone(),
+            action: action.to_string(),
+            title: title.to_string(),
+            reversible: matches!(
+                action,
+                "clear_user_temp"
+                    | "clear_windows_temp"
+                    | "clear_browser_cache"
+                    | "clear_error_reports"
+                    | "disable_startup_entry"
+                    | "set_power_plan_balanced"
+                    | "set_power_plan_best_performance"
+                    | "enable_storage_sense"
+                    | "disable_visual_effects"
+                    | "set_public_dns"
+                    | "enable_hags"
+            ),
+            status: "pending".to_string(),
+            rolled_back: false,
+            rolled_back_at: None,
+            exact_change: step
+                .get("exact_change")
+                .and_then(|v| v.as_str())
+                .unwrap_or(action)
+                .to_string(),
+            prior_state: Value::Null,
+            quarantined_files: Vec::new(),
+        };
+        undo_session.actions.push(undo_rec.clone());
+        upsert_undo_session(&undo_session);
+
+        let (result, prior_state, quarantined_files) = perform(action, &step, &session_id, &action_id);
         let status = result.get("status").and_then(|v| v.as_str()).unwrap_or("failed").to_string();
+
+        undo_rec.status = if status == "done" { "applied".to_string() } else { status.clone() };
+        undo_rec.prior_state = prior_state;
+        undo_rec.quarantined_files = quarantined_files;
+        if let Some(slot) = undo_session.actions.iter_mut().find(|a| a.action_id == action_id) {
+            *slot = undo_rec.clone();
+        }
+        upsert_undo_session(&undo_session);
+
+        policy::audit_outcome(
+            action,
+            eval.risk_tier,
+            eval.decision.as_str(),
+            eval.confirmed,
+            &status,
+            &step,
+        );
+
         log.push(json!({
+            "action_id": action_id,
             "title": title,
             "action": action,
             "risk": risk,
+            "reversible": undo_rec.reversible,
             "why": step.get("why").cloned().unwrap_or(json!("")),
             "status": status,
             "result": result,
-            "rollback": step.get("rollback").cloned().unwrap_or(json!("")),
+            "rollback": result.get("rollback").cloned().or_else(|| step.get("rollback").cloned()).unwrap_or(json!("")),
         }));
     }
+
+    // Re-measure comparable metrics AFTER applying approved changes.
+    job_set("04 EXECUTE", 82, "Re-measuring metrics after changes...");
+    let after = quick_metrics_snapshot();
+    let delta_report = compute_deltas(&before, &after);
+    undo_session.after = Some(after.clone());
+    upsert_undo_session(&undo_session);
 
     write_journal(&log, &skipped);
 
     json!({
         "stage": "04 EXECUTE",
+        "undo_session_id": session_id,
+        "undo_journal": undo_journal_path().to_string_lossy().to_string(),
         "restore_point": restore,
         "applied": log,
         "skipped": skipped,
+        "before": before,
+        "after": after,
+        "deltas": delta_report["deltas"],
+        "improved": delta_report["improved"],
+        "unchanged_or_unimproved": delta_report["unchanged_or_unimproved"],
         "journal": journal_path().to_string_lossy().to_string(),
     })
 }
 
-fn perform(action: &str, step: &Value) -> Value {
+fn perform(action: &str, step: &Value, session_id: &str, action_id: &str) -> (Value, Value, Vec<QuarantinedFile>) {
     match action {
         "clear_user_temp" | "clear_windows_temp" | "clear_browser_cache" | "clear_error_reports" => {
             let mut touched: Vec<String> = Vec::new();
-            // Bound the whole cleanup: a huge %TEMP% can take minutes, and the
-            // run has to keep moving. The sizes are NOT measured here - walking
-            // the tree before and after is what used to make this crawl; the
-            // verification stage measures the effect instead.
-            let budget = Instant::now() + std::time::Duration::from_secs(150);
-            for d in safe_temp_dirs() {
-                if Instant::now() > budget {
+            let mut all_quarantined: Vec<QuarantinedFile> = Vec::new();
+            let mut total_bytes: u64 = 0;
+            let q_base = quarantine_root_dir().join(session_id).join(action_id);
+            let budget = Instant::now() + std::time::Duration::from_secs(90);
+            for (idx, d) in safe_temp_dirs().into_iter().enumerate() {
+                if Instant::now() > budget || all_quarantined.len() >= 1500 {
                     break;
                 }
                 let d_str = d.to_string_lossy().to_string();
-                if forbidden_dirs().iter().any(|f| d_str.to_lowercase().starts_with(&f.to_lowercase())) {
+                let d_low = d_str.to_ascii_lowercase();
+                if forbidden_dirs().iter().any(|f| {
+                    let fl = f.to_ascii_lowercase();
+                    d_low == fl
+                        || d_low.starts_with("c:\\windows\\system32")
+                        || d_low.starts_with("c:\\program files")
+                }) {
                     continue;
                 }
-                let _ = ps_timed("action", &format!(
-                    "Get-ChildItem -LiteralPath '{}' -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue",
-                    d_str
-                ), 25);
-                touched.push(d_str);
+                let bucket = q_base.join(format!("dir_{idx}"));
+                let remaining = 1500usize.saturating_sub(all_quarantined.len());
+                let moved = quarantine_dir_into(&d, &bucket, remaining.min(400));
+                if !moved.is_empty() {
+                    total_bytes += moved.iter().map(|m| m.size_bytes).sum::<u64>();
+                    all_quarantined.extend(moved);
+                    touched.push(d_str);
+                }
             }
-            json!({"status": "done", "paths": touched, "note": "temporary files and caches cleaned"})
+            let prior = json!({
+                "quarantine_dir": q_base.to_string_lossy(),
+                "dirs": touched,
+                "file_count": all_quarantined.len(),
+                "total_bytes": total_bytes,
+            });
+            let res = json!({
+                "status": "done",
+                "paths": touched,
+                "quarantined_count": all_quarantined.len(),
+                "freed_bytes": total_bytes,
+                "freed": human(total_bytes),
+                "quarantine_dir": q_base.to_string_lossy(),
+                "reversible": true,
+                "note": "temporary files moved to reversible quarantine (restore via POST /api/opt/rollback)",
+                "rollback": format!("POST /api/opt/rollback with session_id={session_id}"),
+            });
+            (res, prior, all_quarantined)
         }
         "clear_windows_update_cache" => {
-            let freed = dir_size(&std::path::PathBuf::from(
+            let dir = PathBuf::from(
                 std::env::var("WINDIR").unwrap_or_default() + "\\SoftwareDistribution\\Download",
-            ));
-            let _ = ps("Stop-Service wuauserv -Force -ErrorAction SilentlyContinue; Remove-Item \"$env:WINDIR\\SoftwareDistribution\\Download\\*\" -Recurse -Force -ErrorAction SilentlyContinue; Start-Service wuauserv -ErrorAction SilentlyContinue");
-            json!({"status": "done", "freed": human(freed)})
+            );
+            let q_dir = quarantine_root_dir().join(session_id).join(action_id);
+            let moved = quarantine_dir_into(&dir, &q_dir, 400);
+            let freed: u64 = moved.iter().map(|m| m.size_bytes).sum();
+            let prior = json!({"quarantine_dir": q_dir.to_string_lossy(), "file_count": moved.len(), "total_bytes": freed});
+            (
+                json!({"status": "done", "freed_bytes": freed, "freed": human(freed), "quarantined_count": moved.len(), "reversible": true}),
+                prior,
+                moved,
+            )
         }
         "clear_delivery_optimisation" => {
             let _ = ps_timed("action", "Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue", 60);
-            json!({"status": "done"})
+            (json!({"status": "done"}), Value::Null, Vec::new())
         }
         "empty_recycle_bin" => {
             let _ = ps_timed("action", "Clear-RecycleBin -Force -ErrorAction SilentlyContinue", 60);
-            json!({"status": "done"})
+            (json!({"status": "done", "reversible": false}), Value::Null, Vec::new())
         }
         "flush_dns" => {
             let _ = ps_timed("action", "ipconfig /flushdns | Out-Null", 60);
-            json!({"status": "done"})
+            (json!({"status": "done"}), Value::Null, Vec::new())
         }
         "set_power_plan_balanced" => {
-            let out = ps_timed("action", "powercfg /setactive SCHEME_BALANCED", 60);
-            json!({"status": if out.contains("Power Scheme GUID") { "done" } else { "failed" }, "detail": out.trim()})
+            let prev_raw = ps_timed("power-before", "powercfg /getactivescheme", 15);
+            let (prev_guid, prev_name) = parse_power_scheme(&prev_raw);
+            let out = ps_timed("action", "powercfg /setactive SCHEME_BALANCED; powercfg /getactivescheme", 40);
+            let ok = out.to_lowercase().contains("balanced") || out.contains("Power Scheme GUID");
+            let prior = json!({
+                "type": "power_plan",
+                "previous_guid": prev_guid,
+                "previous_name": prev_name,
+                "previous_raw": prev_raw.trim(),
+            });
+            let rollback_cmd = prev_guid
+                .as_ref()
+                .map(|g| format!("powercfg /setactive {g}"))
+                .unwrap_or_else(|| "powercfg /setactive SCHEME_BALANCED".to_string());
+            (
+                json!({
+                    "status": if ok { "done" } else { "failed" },
+                    "detail": out.trim(),
+                    "before": prior,
+                    "reversible": true,
+                    "rollback": rollback_cmd,
+                }),
+                prior,
+                Vec::new(),
+            )
         }
         "set_game_mode" => {
-            let _ = ps_timed("action", "Set-ItemProperty 'HKCU:\\Software\\Microsoft\\GameBar' -Name AutoGameModeEnabled -Value 1 -ErrorAction SilentlyContinue", 60);
-            json!({"status": "done", "note": "Game Mode enabled for the current user"})
+            let path = "HKCU:\\Software\\Microsoft\\GameBar";
+            let before = reg_read(path, "AutoGameModeEnabled");
+            let _ = ps_timed("action", "Set-ItemProperty 'HKCU:\\Software\\Microsoft\\GameBar' -Name AutoGameModeEnabled -Value 1 -ErrorAction SilentlyContinue", 40);
+            let prior = json!({"type": "registry_dword", "path": path, "name": "AutoGameModeEnabled", "before": before});
+            (json!({"status": "done", "note": "Game Mode enabled for the current user", "before": before}), prior, Vec::new())
         }
         "stop_background_process" => {
             let name = step.get("process").and_then(|v| v.as_str()).unwrap_or("");
             if name.is_empty() {
-                json!({"status": "failed", "reason": "no process named"})
-            } else if CRITICAL_PROCESSES.iter().any(|c| c.eq_ignore_ascii_case(name)) {
-                json!({"status": "skipped", "reason": "critical Windows process - never terminated"})
+                (json!({"status": "failed", "reason": "no process named"}), Value::Null, Vec::new())
+            } else if is_critical_process(name) {
+                (json!({"status": "blocked", "reason": "critical Windows process - never terminated"}), Value::Null, Vec::new())
             } else {
-                let out = ps_timed("action", &format!("Stop-Process -Name '{}' -Force -ErrorAction SilentlyContinue; if($?){{'stopped'}}else{{'not found'}}", name.replace('\'', "''")), 60);
-                json!({"status": "done", "detail": out.trim()})
+                let out = ps_timed("action", &format!("Stop-Process -Name '{}' -Force -ErrorAction SilentlyContinue; if($?){{'stopped'}}else{{'not found'}}", name.replace('\'', "''")), 40);
+                (json!({"status": "done", "detail": out.trim()}), json!({"type": "process", "name": name}), Vec::new())
             }
         }
         "run_sfc_scn" => {
-            // sfc /scannow takes many minutes - start it and let it run.
             let out = ps_timed("action", "Start-Process -FilePath sfc.exe -ArgumentList '/scannow' -WindowStyle Hidden -ErrorAction SilentlyContinue; if($?){'started in the background'}else{'could not start'}", 60);
-            json!({"status": "done", "detail": out.trim(), "note": "sfc /scannow is running in the background; it reports into the CBS log"})
+            (json!({"status": "done", "detail": out.trim(), "note": "sfc /scannow is running in the background; it reports into the CBS log"}), Value::Null, Vec::new())
         }
         "run_dism_health" => {
             let out = ps_timed("action", "Start-Process -FilePath dism.exe -ArgumentList '/Online','/Cleanup-Image','/CheckHealth' -WindowStyle Hidden -ErrorAction SilentlyContinue; if($?){'started in the background'}else{'could not start'}", 60);
-            json!({"status": "done", "detail": out.trim(), "note": "dism /CheckHealth is running in the background"})
+            (json!({"status": "done", "detail": out.trim(), "note": "dism /CheckHealth is running in the background"}), Value::Null, Vec::new())
         }
         "check_trim" | "trim_ssd" => {
             let out = ps_timed("action", "fsutil behavior query DisableDeleteNotification", 60);
-            json!({"status": "done", "detail": out.trim()})
+            (json!({"status": "done", "detail": out.trim()}), Value::Null, Vec::new())
         }
 
         // ── 1. Storage: Storage Sense and virtual disks ────────────────────
         "enable_storage_sense" => {
-            // The per user switch: Windows then clears the temporary files
-            // on its own, so the drive does not fill up again.
             let path = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy";
             let before = reg_read(path, "Enable");
             let script = format!(
@@ -1536,19 +2649,23 @@ fn perform(action: &str, step: &Value) -> Value {
             );
             let out = ps_timed("action", &script, 40);
             let ok = out.trim().starts_with('1');
-            json!({
-                "status": if ok { "done" } else { "failed" },
-                "detail": out.trim(),
-                "before": before,
-                "rollback": match before {
-                    Some(v) => format!("reg add \"{path}\" /v Enable /t REG_DWORD /d {v} /f"),
-                    None => format!("reg delete \"{path}\" /v Enable /f"),
-                },
-            })
+            let prior = json!({"type": "registry_dword", "path": path, "name": "Enable", "before": before});
+            (
+                json!({
+                    "status": if ok { "done" } else { "failed" },
+                    "detail": out.trim(),
+                    "before": before,
+                    "reversible": true,
+                    "rollback": match &before {
+                        Some(v) => format!("reg add \"{path}\" /v Enable /t REG_DWORD /d {v} /f"),
+                        None => format!("reg delete \"{path}\" /v Enable /f"),
+                    },
+                }),
+                prior,
+                Vec::new(),
+            )
         }
         "compact_vhds" => {
-            // Compact the virtual disks so the space of deleted files inside
-            // them is given back to the drive.
             let mut disks: Vec<String> = step
                 .get("disks")
                 .and_then(|v| v.as_array())
@@ -1559,7 +2676,6 @@ fn perform(action: &str, step: &Value) -> Value {
                 })
                 .unwrap_or_default();
             if disks.is_empty() {
-                // Nothing named, so find the ones that are there.
                 let found = ps_json_timed(
                     "virtual-disks",
                     r#"
@@ -1595,23 +2711,40 @@ $out | ConvertTo-Json
                     failed.push(format!("{d}: {}", out.trim().chars().take(120).collect::<String>()));
                 }
             }
-            json!({
-                "status": if done.is_empty() { "failed" } else { "done" },
-                "compacted": done,
-                "failed": failed,
-                "rollback": "compacting a virtual disk cannot be undone, but it never loses data - it only gives the unused space back",
-            })
+            (
+                json!({
+                    "status": if done.is_empty() { "failed" } else { "done" },
+                    "compacted": done,
+                    "failed": failed,
+                    "rollback": "compacting a virtual disk cannot be undone, but it never loses data - it only gives the unused space back",
+                }),
+                Value::Null,
+                Vec::new(),
+            )
         }
 
         // ── 2. Memory and startup ──────────────────────────────────────────
         "disable_startup_entry" => {
             let source = step.get("source").and_then(|v| v.as_str()).unwrap_or("");
-            let name = step.get("process").and_then(|v| v.as_str()).unwrap_or("");
+            let name = step
+                .get("process")
+                .or_else(|| step.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             if source.is_empty() || name.is_empty() {
-                json!({"status": "skipped", "reason": "no startup entry named"})
+                (json!({"status": "skipped", "reason": "no startup entry named"}), Value::Null, Vec::new())
+            } else if !is_allowed_startup_reg_path(source) {
+                (json!({"status": "blocked", "reason": "startup registry path is outside allowlisted Run keys"}), Value::Null, Vec::new())
             } else {
-                // Rule 1: the value is read first, so it can be put back.
+                // Rule 1: read exact prior value BEFORE modifying so undo journal can restore it.
                 let before = reg_read(source, name);
+                let prior = json!({
+                    "type": "startup_entry",
+                    "registry_path": source,
+                    "name": name,
+                    "value": before,
+                    "value_type": "REG_SZ",
+                });
                 let script = format!(
                     "Remove-ItemProperty -Path '{}' -Name '{}' -ErrorAction Stop; 'removed'",
                     source.replace('\'', "''"),
@@ -1619,21 +2752,25 @@ $out | ConvertTo-Json
                 );
                 let out = ps_timed("action", &script, 40);
                 let removed = out.trim().contains("removed");
-                json!({
-                    "status": if removed { "done" } else { "failed" },
-                    "detail": out.trim(),
-                    "before": before,
-                    "rollback": match &before {
-                        Some(v) => format!("reg add \"{}\" /v \"{}\" /t REG_SZ /d \"{}\" /f", source, name, v),
-                        None => "the entry did not exist before".to_string(),
-                    },
-                })
+                (
+                    json!({
+                        "status": if removed { "done" } else { "failed" },
+                        "detail": out.trim(),
+                        "before": before,
+                        "reversible": true,
+                        "rollback": match &before {
+                            Some(v) => format!("reg add \"{}\" /v \"{}\" /t REG_SZ /d \"{}\" /f", source, name, v),
+                            None => "the entry did not exist before".to_string(),
+                        },
+                    }),
+                    prior,
+                    Vec::new(),
+                )
             }
         }
 
         // ── 3. Network: a quicker resolver ────────────────────────────────
         "set_public_dns" => {
-            // The adapter that is actually being used.
             let mut interface = step.get("interface").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if interface.is_empty() {
                 let found = ps_timed(
@@ -1644,7 +2781,7 @@ $out | ConvertTo-Json
                 interface = found.trim().to_string();
             }
             if interface.is_empty() {
-                return json!({"status": "skipped", "reason": "no connected network adapter was found"});
+                return (json!({"status": "skipped", "reason": "no connected network adapter was found"}), Value::Null, Vec::new());
             }
             let servers = step
                 .get("servers")
@@ -1655,7 +2792,6 @@ $out | ConvertTo-Json
                         .collect::<Vec<String>>()
                 })
                 .unwrap_or_else(|| vec!["1.1.1.1".to_string(), "1.0.0.1".to_string()]);
-            // The current servers are the backup.
             let before = ps_json_timed(
                 "dns-backup",
                 &format!(
@@ -1680,23 +2816,36 @@ $out | ConvertTo-Json
                         .collect::<Vec<String>>()
                 })
                 .unwrap_or_default();
-            json!({
-                "status": if ok { "done" } else { "failed" },
-                "detail": out.trim().chars().take(200).collect::<String>(),
-                "interface": interface,
-                "servers": servers,
-                "before": old,
-                "rollback": if old.is_empty() {
-                    "the resolver that was configured before is in the journal".to_string()
-                } else {
-                    format!("Set-DnsClientServerAddress -InterfaceAlias '{}' -ServerAddresses @({}) ; Clear-DnsClientCache", interface.replace('\'', "''"), old.join(","))
-                },
-            })
+            let prior = json!({"type": "dns", "interface": interface, "servers": old});
+            (
+                json!({
+                    "status": if ok { "done" } else { "failed" },
+                    "detail": out.trim().chars().take(200).collect::<String>(),
+                    "interface": interface,
+                    "servers": servers,
+                    "before": old,
+                    "reversible": true,
+                    "rollback": if old.is_empty() {
+                        "the resolver that was configured before is in the journal".to_string()
+                    } else {
+                        format!("Set-DnsClientServerAddress -InterfaceAlias '{}' -ServerAddresses @({}) ; Clear-DnsClientCache", interface.replace('\'', "''"), old.join(","))
+                    },
+                }),
+                prior,
+                Vec::new(),
+            )
         }
 
         // ── 4. Power, CPU and graphics ─────────────────────────────────────
         "set_power_plan_best_performance" => {
-            // The best performance plan has to be switched on first.
+            let prev_raw = ps_timed("power-before", "powercfg /getactivescheme", 15);
+            let (prev_guid, prev_name) = parse_power_scheme(&prev_raw);
+            let prior = json!({
+                "type": "power_plan",
+                "previous_guid": prev_guid,
+                "previous_name": prev_name,
+                "previous_raw": prev_raw.trim(),
+            });
             let script = r#"
 $guid = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
 powercfg /setactive $guid 2>&1 | Out-String
@@ -1705,12 +2854,22 @@ $active = powercfg /getactivescheme
 $active
 "#;
             let out = ps_elevated(script, 60);
-            let ok = out.to_lowercase().contains("best performance");
-            json!({
-                "status": if ok { "done" } else { "failed" },
-                "detail": out.trim().chars().take(200).collect::<String>(),
-                "rollback": "powercfg /setactive SCHEME_BALANCED",
-            })
+            let ok = out.to_lowercase().contains("best performance") || out.to_lowercase().contains("high performance");
+            let rollback_cmd = prev_guid
+                .as_ref()
+                .map(|g| format!("powercfg /setactive {g}"))
+                .unwrap_or_else(|| "powercfg /setactive SCHEME_BALANCED".to_string());
+            (
+                json!({
+                    "status": if ok { "done" } else { "failed" },
+                    "detail": out.trim().chars().take(200).collect::<String>(),
+                    "before": prior,
+                    "reversible": true,
+                    "rollback": rollback_cmd,
+                }),
+                prior,
+                Vec::new(),
+            )
         }
         "enable_hags" => {
             let path = "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers";
@@ -1721,20 +2880,24 @@ $active
             );
             let out = ps_elevated(&script, 60);
             let ok = out.trim().starts_with('2');
-            json!({
-                "status": if ok { "done" } else { "failed" },
-                "detail": out.trim().chars().take(200).collect::<String>(),
-                "before": before,
-                "note": "hardware-accelerated GPU scheduling takes effect after a restart",
-                "rollback": match &before {
-                    Some(v) => format!("reg add \"{path}\" /v HwSchMode /t REG_DWORD /d {v} /f"),
-                    None => format!("reg delete \"{path}\" /v HwSchMode /f"),
-                },
-            })
+            let prior = json!({"type": "registry_dword", "path": path, "name": "HwSchMode", "before": before});
+            (
+                json!({
+                    "status": if ok { "done" } else { "failed" },
+                    "detail": out.trim().chars().take(200).collect::<String>(),
+                    "before": before,
+                    "reversible": true,
+                    "note": "hardware-accelerated GPU scheduling takes effect after a restart",
+                    "rollback": match &before {
+                        Some(v) => format!("reg add \"{path}\" /v HwSchMode /t REG_DWORD /d {v} /f"),
+                        None => format!("reg delete \"{path}\" /v HwSchMode /f"),
+                    },
+                }),
+                prior,
+                Vec::new(),
+            )
         }
         "disable_visual_effects" => {
-            // Two per user settings: the window animations and the
-            // transparency. Both are saved so they can be put back.
             let anim_path = "HKCU:\\Control Panel\\Desktop\\WindowMetrics";
             let trans_path = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
             let anim_before = reg_read(anim_path, "MinAnimate");
@@ -1745,16 +2908,26 @@ $active
             );
             let out = ps_timed("action", &script, 40);
             let ok = out.trim().contains("set");
-            json!({
-                "status": if ok { "done" } else { "failed" },
-                "detail": out.trim(),
-                "before": {"MinAnimate": anim_before, "EnableTransparency": trans_before},
-                "rollback": format!(
-                    "reg add \"{anim_path}\" /v MinAnimate /t REG_SZ /d \"{}\" /f ; reg add \"{trans_path}\" /v EnableTransparency /t REG_DWORD /d {} /f",
-                    anim_before.clone().unwrap_or_else(|| "1".to_string()),
-                    trans_before.clone().unwrap_or_else(|| "1".to_string())
-                ),
-            })
+            let prior = json!({
+                "type": "visual_effects",
+                "MinAnimate": anim_before,
+                "EnableTransparency": trans_before,
+            });
+            (
+                json!({
+                    "status": if ok { "done" } else { "failed" },
+                    "detail": out.trim(),
+                    "before": prior,
+                    "reversible": true,
+                    "rollback": format!(
+                        "reg add \"{anim_path}\" /v MinAnimate /t REG_SZ /d \"{}\" /f ; reg add \"{trans_path}\" /v EnableTransparency /t REG_DWORD /d {} /f",
+                        anim_before.clone().unwrap_or_else(|| "1".to_string()),
+                        trans_before.clone().unwrap_or_else(|| "1".to_string())
+                    ),
+                }),
+                prior,
+                Vec::new(),
+            )
         }
 
         // ── 5. System integrity and updates ────────────────────────────────
@@ -1763,7 +2936,7 @@ $active
                 "Start-Process -FilePath dism.exe -ArgumentList '/Online','/Cleanup-Image','/RestoreHealth' -WindowStyle Hidden -ErrorAction Stop; 'started'",
                 90,
             );
-            json!({"status": "done", "detail": out.trim(), "note": "dism /RestoreHealth is running in the background; it can take a long time"})
+            (json!({"status": "done", "detail": out.trim(), "note": "dism /RestoreHealth is running in the background; it can take a long time"}), Value::Null, Vec::new())
         }
         "check_windows_updates" => {
             let script = r#"
@@ -1785,11 +2958,15 @@ if($count -gt 0){
             let out = ps_elevated(script, 300);
             let text = out.trim().chars().take(300).collect::<String>();
             let ok = !text.contains("Exception") && !text.is_empty();
-            json!({
-                "status": if ok { "done" } else { "failed" },
-                "detail": text,
-                "rollback": "installing an update cannot be undone, but Windows keeps the previous version until it is sure",
-            })
+            (
+                json!({
+                    "status": if ok { "done" } else { "failed" },
+                    "detail": text,
+                    "rollback": "installing an update cannot be undone, but Windows keeps the previous version until it is sure",
+                }),
+                Value::Null,
+                Vec::new(),
+            )
         }
         "update_store_apps" => {
             let script = r#"
@@ -1803,14 +2980,285 @@ if($winget){
 "#;
             let out = ps_elevated(script, 300);
             let text = out.trim().chars().take(400).collect::<String>();
-            json!({
-                "status": if text.contains("winget is not installed") { "skipped" } else { "done" },
-                "detail": text,
-                "rollback": "an app update can be rolled back from the Microsoft Store",
-            })
+            (
+                json!({
+                    "status": if text.contains("winget is not installed") { "skipped" } else { "done" },
+                    "detail": text,
+                    "rollback": "an app update can be rolled back from the Microsoft Store",
+                }),
+                Value::Null,
+                Vec::new(),
+            )
         }
-        _ => json!({"status": "skipped", "reason": "no handler"}),
+        _ => (json!({"status": "skipped", "reason": "no handler"}), Value::Null, Vec::new()),
     }
+}
+
+// ── Reversible Rollback from undo_journal.json ─────────────────────────────
+
+fn restore_single_undo_action(rec: &mut UndoActionRecord) -> Value {
+    if rec.rolled_back {
+        return json!({"action_id": rec.action_id, "action": rec.action, "ok": true, "note": "already rolled back"});
+    }
+    let mut restored_files = 0usize;
+    let mut failed_files = 0usize;
+
+    // 1. Restore any quarantined files back to their original paths.
+    if !rec.quarantined_files.is_empty() {
+        for qf in &rec.quarantined_files {
+            let qpath = Path::new(&qf.quarantine_path);
+            let orig = Path::new(&qf.original_path);
+            if !qpath.exists() {
+                failed_files += 1;
+                continue;
+            }
+            if let Some(parent) = orig.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let ok = if fs::rename(qpath, orig).is_ok() {
+                true
+            } else if fs::copy(qpath, orig).is_ok() {
+                let _ = fs::remove_file(qpath);
+                true
+            } else {
+                false
+            };
+            if ok {
+                restored_files += 1;
+            } else {
+                failed_files += 1;
+            }
+        }
+        rec.rolled_back = failed_files == 0 || restored_files > 0;
+        rec.status = if rec.rolled_back { "rolled_back".into() } else { rec.status.clone() };
+        rec.rolled_back_at = Some(chrono_now());
+        return json!({
+            "action_id": rec.action_id,
+            "action": rec.action,
+            "ok": failed_files == 0,
+            "restored_files": restored_files,
+            "failed_files": failed_files,
+        });
+    }
+
+    // 2. Restore prior system/registry/power/DNS state recorded in `prior_state`.
+    let kind = rec
+        .prior_state
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    match kind {
+        "startup_entry" => {
+            let reg_path = rec.prior_state.get("registry_path").and_then(|v| v.as_str()).unwrap_or("");
+            let name = rec.prior_state.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let val = rec.prior_state.get("value").and_then(|v| v.as_str());
+            if !is_allowed_startup_reg_path(reg_path) || name.is_empty() {
+                return json!({"action_id": rec.action_id, "action": rec.action, "ok": false, "error": "invalid startup prior_state"});
+            }
+            if let Some(v) = val {
+                let script = format!(
+                    "Set-ItemProperty -Path '{}' -Name '{}' -Value '{}' -Type String -Force -ErrorAction Stop; 'restored'",
+                    reg_path.replace('\'', "''"),
+                    name.replace('\'', "''"),
+                    v.replace('\'', "''")
+                );
+                let out = ps_timed("rollback-startup", &script, 30);
+                let ok = out.contains("restored");
+                if ok {
+                    rec.rolled_back = true;
+                    rec.status = "rolled_back".into();
+                    rec.rolled_back_at = Some(chrono_now());
+                }
+                json!({"action_id": rec.action_id, "action": rec.action, "ok": ok, "detail": out.trim()})
+            } else {
+                rec.rolled_back = true;
+                rec.status = "rolled_back".into();
+                rec.rolled_back_at = Some(chrono_now());
+                json!({"action_id": rec.action_id, "action": rec.action, "ok": true, "note": "entry did not exist prior to action"})
+            }
+        }
+        "power_plan" => {
+            let guid = rec.prior_state.get("previous_guid").and_then(|v| v.as_str()).unwrap_or("");
+            if guid.len() == 36 && guid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+                let out = ps_timed("rollback-power", &format!("powercfg /setactive {guid}; powercfg /getactivescheme"), 30);
+                let ok = out.to_lowercase().contains(&guid.to_lowercase());
+                if ok {
+                    rec.rolled_back = true;
+                    rec.status = "rolled_back".into();
+                    rec.rolled_back_at = Some(chrono_now());
+                }
+                json!({"action_id": rec.action_id, "action": rec.action, "ok": ok, "restored_guid": guid, "detail": out.trim()})
+            } else {
+                json!({"action_id": rec.action_id, "action": rec.action, "ok": false, "error": "missing valid previous power plan GUID"})
+            }
+        }
+        "visual_effects" => {
+            let anim = rec.prior_state.get("MinAnimate").and_then(|v| v.as_str()).unwrap_or("1");
+            let trans = rec.prior_state.get("EnableTransparency").and_then(|v| v.as_str()).unwrap_or("1");
+            let script = format!(
+                "Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop\\WindowMetrics' -Name MinAnimate -Value '{}' -Type String -Force; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize' -Name EnableTransparency -Value {} -Type DWord -Force; 'restored'",
+                anim.replace('\'', "''"),
+                trans.parse::<u32>().unwrap_or(1)
+            );
+            let out = ps_timed("rollback-vfx", &script, 30);
+            let ok = out.contains("restored");
+            if ok {
+                rec.rolled_back = true;
+                rec.status = "rolled_back".into();
+                rec.rolled_back_at = Some(chrono_now());
+            }
+            json!({"action_id": rec.action_id, "action": rec.action, "ok": ok, "detail": out.trim()})
+        }
+        "registry_dword" => {
+            let reg_path = rec.prior_state.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let name = rec.prior_state.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let before = rec.prior_state.get("before").and_then(|v| v.as_str());
+            if reg_path.is_empty() || name.is_empty() {
+                return json!({"action_id": rec.action_id, "action": rec.action, "ok": false, "error": "missing registry path"});
+            }
+            let script = match before.and_then(|s| s.parse::<u32>().ok()) {
+                Some(v) => format!(
+                    "Set-ItemProperty -Path '{}' -Name '{}' -Value {} -Type DWord -Force -ErrorAction Stop; 'restored'",
+                    reg_path.replace('\'', "''"),
+                    name.replace('\'', "''"),
+                    v
+                ),
+                None => format!(
+                    "Remove-ItemProperty -Path '{}' -Name '{}' -ErrorAction SilentlyContinue; 'restored'",
+                    reg_path.replace('\'', "''"),
+                    name.replace('\'', "''")
+                ),
+            };
+            let out = if reg_path.to_ascii_lowercase().starts_with("hklm:") {
+                ps_elevated(&script, 40)
+            } else {
+                ps_timed("rollback-reg", &script, 30)
+            };
+            let ok = out.contains("restored");
+            if ok {
+                rec.rolled_back = true;
+                rec.status = "rolled_back".into();
+                rec.rolled_back_at = Some(chrono_now());
+            }
+            json!({"action_id": rec.action_id, "action": rec.action, "ok": ok, "detail": out.trim()})
+        }
+        "dns" => {
+            let iface = rec.prior_state.get("interface").and_then(|v| v.as_str()).unwrap_or("");
+            let servers: Vec<String> = rec
+                .prior_state
+                .get("servers")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            if iface.is_empty() {
+                return json!({"action_id": rec.action_id, "action": rec.action, "ok": false, "error": "missing network interface"});
+            }
+            let script = if servers.is_empty() {
+                format!(
+                    "Set-DnsClientServerAddress -InterfaceAlias '{}' -ResetServerAddresses -ErrorAction Stop; Clear-DnsClientCache -ErrorAction SilentlyContinue; 'restored'",
+                    iface.replace('\'', "''")
+                )
+            } else {
+                format!(
+                    "Set-DnsClientServerAddress -InterfaceAlias '{}' -ServerAddresses @({}) -ErrorAction Stop; Clear-DnsClientCache -ErrorAction SilentlyContinue; 'restored'",
+                    iface.replace('\'', "''"),
+                    servers.iter().map(|s| format!("'{}'", s.replace('\'', "''"))).collect::<Vec<_>>().join(",")
+                )
+            };
+            let out = ps_elevated(&script, 60);
+            let ok = out.contains("restored");
+            if ok {
+                rec.rolled_back = true;
+                rec.status = "rolled_back".into();
+                rec.rolled_back_at = Some(chrono_now());
+            }
+            json!({"action_id": rec.action_id, "action": rec.action, "ok": ok, "detail": out.trim()})
+        }
+        _ => json!({
+            "action_id": rec.action_id,
+            "action": rec.action,
+            "ok": false,
+            "reversible": false,
+            "note": "action has no automated rollback payload",
+        }),
+    }
+}
+
+/// Roll back an optimization session (or a single action within it) from a given journal path.
+pub fn rollback_journal_at(
+    journal_file: &Path,
+    session_id: Option<&str>,
+    action_id: Option<&str>,
+) -> Value {
+    let mut journal = load_undo_journal_from(journal_file);
+    let target_idx = if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+        journal.sessions.iter().position(|s| s.session_id == sid)
+    } else {
+        journal.sessions.iter().rposition(|s| !s.rolled_back)
+    };
+    let Some(idx) = target_idx else {
+        return json!({
+            "ok": false,
+            "error": "No matching reversible optimization session found in undo_journal.json.",
+        });
+    };
+
+    let mut results: Vec<Value> = Vec::new();
+    let sid = journal.sessions[idx].session_id.clone();
+    {
+        let sess = &mut journal.sessions[idx];
+        // Roll back in reverse order of application.
+        for rec in sess.actions.iter_mut().rev() {
+            if let Some(aid) = action_id.filter(|a| !a.trim().is_empty()) {
+                if rec.action_id != aid {
+                    continue;
+                }
+            }
+            if rec.reversible {
+                results.push(restore_single_undo_action(rec));
+            }
+        }
+        let all_rev_done = sess
+            .actions
+            .iter()
+            .filter(|a| a.reversible)
+            .all(|a| a.rolled_back);
+        if all_rev_done && !results.is_empty() {
+            sess.rolled_back = true;
+            sess.rolled_back_at = Some(chrono_now());
+        }
+    }
+    let _ = save_undo_journal_to(journal_file, &journal);
+    let any_ok = results
+        .iter()
+        .any(|r| r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false));
+    let all_ok = !results.is_empty()
+        && results
+            .iter()
+            .all(|r| r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false));
+
+    policy::audit_outcome(
+        "opt_rollback",
+        policy::RiskTier::Tier2UndoableState,
+        "allow",
+        true,
+        if all_ok { "rolled_back" } else if any_ok { "partial_rollback" } else { "rollback_failed" },
+        &json!({"session_id": sid, "action_id": action_id}),
+    );
+
+    json!({
+        "ok": all_ok || any_ok,
+        "session_id": sid,
+        "rolled_back_actions": results.len(),
+        "results": results,
+        "journal_path": journal_file.to_string_lossy(),
+    })
+}
+
+/// Public rollback entry point for `POST /api/opt/rollback`.
+pub fn rollback_session(session_id: Option<&str>, action_id: Option<&str>) -> Value {
+    let _g = UNDO_JOURNAL_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    rollback_journal_at(&undo_journal_path(), session_id, action_id)
 }
 
 fn create_restore_point() -> Value {
@@ -2016,9 +3464,13 @@ pub fn verify(before: &Value, applied: &Value) -> Value {
             "max_temperature_c": after_temp,
             "collected_at": after.get("collected_at").cloned().unwrap_or(json!("")),
         },
-        "ram_free_delta_gb": (after_free - before_free * 100.0).round() / 100.0,
-        "disk_free_delta_gb": (after_disk - before_disk * 100.0).round() / 100.0,
+        "ram_free_delta_gb": ((after_free - before_free) * 100.0).round() / 100.0,
+        "disk_free_delta_gb": ((after_disk - before_disk) * 100.0).round() / 100.0,
         "startup_entries_delta": after_startup - before_startup,
+        "undo_session_id": applied.get("undo_session_id").cloned().unwrap_or(Value::Null),
+        "deltas": applied.get("deltas").cloned().unwrap_or(json!({})),
+        "improved": applied.get("improved").cloned().unwrap_or(json!([])),
+        "unchanged_or_unimproved": applied.get("unchanged_or_unimproved").cloned().unwrap_or(json!([])),
         "changes": changes,
         "conclusion": if after_free + 0.05 >= before_free && after_disk + 0.05 >= before_disk {
             "The changes did not make the machine worse."
@@ -2455,5 +3907,141 @@ mod tests {
         }
         assert_eq!(returned, 777);
         assert_eq!(returned_risky, 777);
+    }
+
+    #[test]
+    fn critical_process_and_forbidden_operation_denylists_are_enforced() {
+        for proc_name in [
+            "System",
+            "Registry",
+            "smss",
+            "csrss",
+            "wininit",
+            "services",
+            "lsass",
+            "winlogon",
+            "dwm",
+            "svchost",
+            "explorer",
+            "MsMpEng",
+            "SecurityHealthService",
+            "lsass.exe",
+        ] {
+            assert!(is_critical_process(proc_name), "{proc_name} must be denied");
+        }
+        assert!(!is_critical_process("notepad.exe"));
+
+        for forbidden in [
+            "disable_defender",
+            "disable_firewall",
+            "disable_uac",
+            "disable_windows_update",
+            "registry_cleaner",
+            "debloat_windows",
+        ] {
+            assert!(is_forbidden_operation(forbidden), "{forbidden} must be forbidden");
+        }
+        assert!(!is_forbidden_operation("clear_user_temp"));
+        assert!(!is_forbidden_operation("disable_startup_entry"));
+        assert!(!is_forbidden_operation("set_power_plan_balanced"));
+    }
+
+    #[test]
+    fn ranked_findings_include_required_evidence_and_reversibility_metadata() {
+        let mut analysis = healthy_analysis();
+        analysis["storage"]["cleanable"] = json!([
+            {"path": "C:\\Users\\test\\AppData\\Local\\Temp", "size_mb": 420.5}
+        ]);
+        let findings = identify(&analysis);
+        assert!(!findings.is_empty());
+        let f = &findings[0];
+        for key in [
+            "id",
+            "title",
+            "category",
+            "expected_impact",
+            "evidence",
+            "risk_tier",
+            "confidence",
+            "reversible",
+            "exact_change",
+            "side_effects",
+        ] {
+            assert!(f.get(key).is_some(), "finding missing required field {key}");
+        }
+        assert_eq!(f.get("reversible").and_then(|v| v.as_bool()), Some(true));
+    }
+
+    #[test]
+    fn quarantine_undo_journal_and_rollback_roundtrip() {
+        let base = std::env::temp_dir().join(format!("nue_opt_rollback_test_{}", policy::now_unix_ms()));
+        let src_dir = base.join("fake_temp");
+        let q_dir = base.join("quarantine").join("opt_test_1").join("act_1");
+        let journal_file = base.join("undo_journal.json");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&src_dir).unwrap();
+
+        let f1 = src_dir.join("cache_a.tmp");
+        let f2 = src_dir.join("cache_b.tmp");
+        fs::write(&f1, b"hello temp A").unwrap();
+        fs::write(&f2, b"hello temp B").unwrap();
+
+        // 1. Move files to quarantine (reversible, not permanently deleted)
+        let moved = quarantine_dir_into(&src_dir, &q_dir, 100);
+        assert_eq!(moved.len(), 2);
+        assert!(!f1.exists());
+        assert!(!f2.exists());
+
+        // 2. Write undo journal session
+        let journal = UndoJournal {
+            version: 1,
+            sessions: vec![UndoSession {
+                session_id: "opt_test_1".to_string(),
+                created_at: chrono_now(),
+                rolled_back: false,
+                rolled_back_at: None,
+                baseline: json!({"temp_cache_mb": 10.0, "temp_cache_files": 2}),
+                after: Some(json!({"temp_cache_mb": 0.0, "temp_cache_files": 0})),
+                actions: vec![UndoActionRecord {
+                    action_id: "act_1".to_string(),
+                    action: "clear_user_temp".to_string(),
+                    title: "Quarantine temp files".to_string(),
+                    reversible: true,
+                    status: "applied".to_string(),
+                    rolled_back: false,
+                    rolled_back_at: None,
+                    exact_change: "Move temp files to quarantine".to_string(),
+                    prior_state: json!({"file_count": 2}),
+                    quarantined_files: moved,
+                }],
+            }],
+        };
+        save_undo_journal_to(&journal_file, &journal).unwrap();
+
+        // 3. Roll back from undo journal -> original files are restored intact!
+        let rb = rollback_journal_at(&journal_file, Some("opt_test_1"), None);
+        assert_eq!(rb.get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert!(f1.exists());
+        assert!(f2.exists());
+        assert_eq!(fs::read(&f1).unwrap(), b"hello temp A");
+        assert_eq!(fs::read(&f2).unwrap(), b"hello temp B");
+
+        // Verify journal marked session as rolled_back
+        let reloaded = load_undo_journal_from(&journal_file);
+        assert!(reloaded.sessions[0].rolled_back);
+        assert!(reloaded.sessions[0].actions[0].rolled_back);
+
+        // Verify delta computation separates improved vs unchanged_or_unimproved
+        let deltas = compute_deltas(
+            &json!({"ram_free_gb": 4.0, "disk_free_gb": 50.0, "temp_cache_mb": 300.0, "temp_cache_files": 100, "startup_entries": 10, "cpu_load_pct": 15.0}),
+            &json!({"ram_free_gb": 4.0, "disk_free_gb": 50.3, "temp_cache_mb": 10.0, "temp_cache_files": 5, "startup_entries": 10, "cpu_load_pct": 15.0}),
+        );
+        let improved = deltas["improved"].as_array().unwrap();
+        let unchanged = deltas["unchanged_or_unimproved"].as_array().unwrap();
+        assert!(improved.iter().any(|r| r["metric"] == "temp_cache_mb"));
+        assert!(improved.iter().any(|r| r["metric"] == "disk_free_gb"));
+        assert!(unchanged.iter().any(|r| r["metric"] == "ram_free_gb"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
