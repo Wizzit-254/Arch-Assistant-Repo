@@ -15,7 +15,9 @@ This document records non-negotiable owner product decisions, scope boundaries, 
 
 - **Nue-only voice stack:** Moonshine 123M STT, Kokoro-82M TTS, and DSP/VAD/AEC audio processing are strictly **Nue-only**.
 - **Hard boundary:** Never install, configure, or route Moonshine STT or Kokoro TTS into Arch. Arch voice/Narrate remains untouched.
-- **Nue UI:** Existing Nue voice, wake-word, and desktop Cowork bar UI decisions are preserved.
+- **Nue UI:** Compact HeyNixi-inspired obsidian floating pill/notch (`272×66` resting, expands smoothly to `452×480`) with animated mascot face, icon-only controls (Mic, Dictate, Expand, Settings), grouped 10-voice Kokoro-82M picker in Settings, and Stop/Tier-3 safety controls.
+- **Plain-English output:** Both Arch and Nue (online and offline) instruct models and sanitize prose to avoid raw Markdown asterisks (`**`, `*`) and `###` headings while preserving fenced code blocks and LaTeX math.
+- **Arch multimodal images & file chips:** Attached/pasted/dropped images read via `DataURL` and render as clean `<img>` thumbnails (with lightbox zoom), forwarded as multimodal `image_url` payloads to online vision (`nvidia/nemotron-3.5-super-vl:free`) and offline vision/Windows OCR; non-image files render cleanly as Antigravity-style pinned file chips at the top of user messages and composers.
 
 ## 3. Spotless Preservation
 
@@ -40,6 +42,6 @@ This document records non-negotiable owner product decisions, scope boundaries, 
 | Windows read-only diagnostics & safe reversible optimization + undo journal | `DONE-VERIFIED` | `optimize.rs`, `main.rs`, `Arch/index.html`, unit-tested critical-process denylist & rollback journal |
 | Deterministic safety policy (Tier 0–3 + Blocked), >=3s Tier 3 pause, prompt-injection defence & JSONL audit log | `DONE-VERIFIED` | `policy.rs`, `cowork.rs`, `main.rs`, unit-tested redaction, rotation, loop guard & delay gate |
 | Release backend build, `app.asar` repack & Electron fuse hardening | `DONE-VERIFIED` | `backend/*.exe` built from workspace, `Arch/resources/app.asar` repacked, 5 fuses hardened on `Arch/Arch.exe` |
-| Nue offline speech replacement (Moonshine 123M STT + Kokoro-82M 10-voice TTS + DSP/VAD/AEC) & Nue UI wiring | `BLOCKED` | `Nue/Nue.exe` is a Nuitka-compiled binary with no Python `.py` source files in this workspace; requires upstream Nue Python source repo |
-| macOS desktop build/signing & iOS companion build | `BLOCKED` | Windows 11 Pro build host has no macOS, Xcode, or Apple signing certificates |
-| Website updates (`arch-ai.co.ke` vs `archai.co.ke`) | `BLOCKED` | Local website source is not in this workspace and domain-name discrepancy requires owner confirmation |
+| Nue first-party Python app (`src/nue_app/`), HeyNixi floating pill UI, Online (Kilo Code) + Offline (Ollama) LLM + desktop actions, Moonshine 123M stutter-tolerant punctuated STT & Kokoro-82M 10-voice instant TTS | `DONE-VERIFIED` | Frozen `Nue/Nue.exe` (`--self-test` 8/8 PASS, live GUI + auto-engine launch PASS), live online Kilo (`2.89s`) & offline `luna` verified, offline voice eval PASS (clean WER `3.7%`, noisy `0.0–1.8%`) |
+| macOS desktop `.dmg` installer & iOS SwiftUI companion CI verification | `DONE-VERIFIED (unsigned)` | GitHub Actions run `50635097094` on `macos-15` PASSED both `verify-ios-source` and `build-macos-dmg`, publishing `ArchAssistant-3.1.0-macOS-arm64.dmg` (`237.3 MB`) to GitHub Release `v3.1.0`. Apple Developer ID signing/notarization remains blocked without Apple certificates. |
+| Website (`arch-ai.co.ke`) updated source & DirectAdmin deployment | `PARTIAL (Awaiting DirectAdmin sign-in)` | Confirmed canonical domain `arch-ai.co.ke`; updated `website/index.html` with v3.1.0 Windows installer & macOS `.dmg` download links; awaiting user sign-in on DirectAdmin (`https://serv3.shujaahost.co.ke:2222/evo/login`) for final upload. |
