@@ -1,0 +1,12 @@
+{
+  "api_port": 9332,
+  "default_model": "luna-5.3",
+  "ollama_port": 11435,
+  "profile": {
+    "language": "en",
+    "name": "User",
+    "nickname": "User",
+    "persona": "",
+    "theme": "light"
+  }
+}

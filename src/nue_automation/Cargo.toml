@@ -1,0 +1,18 @@
+[package]
+name = "nue_automation"
+description = "nue_automation - mouse, keyboard, window and screen control for Arch/Nue (Rust port of Nue.Automation + Nue.ScreenCapture)"
+version = "2.0.0"
+edition = "2021"
+
+[lib]
+name = "nue_automation"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nue_automation"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+flate2 = "1"
+crc32fast = "1"

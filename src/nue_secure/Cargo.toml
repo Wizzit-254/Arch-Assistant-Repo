@@ -1,0 +1,9 @@
+[package]
+name = "nue_secure"
+description = "DPAPI-encrypted secrets and long-term memory for Nue"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }

@@ -1,0 +1,20 @@
+{
+  "map": {
+    "idle": "idle",
+    "listening": "listening",
+    "thinking": "thinking",
+    "search": "listening",
+    "write": "writing",
+    "writing": "writing",
+    "typing": "writing",
+    "speaking": "speaking",
+    "confirm": "confirm",
+    "waiting": "waiting",
+    "error": "error",
+    "success": "success",
+    "ack": "ack",
+    "sad": "sad",
+    "deny": "deny",
+    "denied": "deny"
+  }
+}

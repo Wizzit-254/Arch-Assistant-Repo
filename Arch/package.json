@@ -1,0 +1,47 @@
+{
+  "name": "arch-assistant",
+  "version": "2.0.0",
+  "description": "Arch Assistant - AI chat assistant with online and local models",
+  "main": "main.js",
+  "author": "Trevor",
+  "license": "MIT-0",
+  "productName": "Arch",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder"
+  },
+  "build": {
+    "appId": "Arch.Assistant",
+    "productName": "Arch",
+    "directories": {
+      "output": "."
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "package.json",
+      "Config.json",
+      "chats.json",
+      "skills/**/*",
+      "voicebank/**/*",
+      "Arch-icon-white.svg",
+      "Arch-icon-white.png",
+      "Arch-white.png",
+      "Arch-white.ico",
+      "Arch-icon.svg",
+      "Arch-icon.png",
+      "Arch.png",
+      "Arch.ico"
+    ],
+    "win": {
+      "target": "portable",
+      "icon": "Arch-white.ico"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.2.3",
+    "electron-builder": "^26.18.0"
+  }
+}
