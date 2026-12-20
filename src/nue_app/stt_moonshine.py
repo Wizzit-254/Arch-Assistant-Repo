@@ -67,6 +67,91 @@ def apply_vocab_hints(text: str, custom_vocab: Optional[Iterable[str]] = None) -
     return result
 
 
+# Vocal disfluency / hesitation fillers to remove cleanly without hurting normal prose.
+_FILLER_RE = re.compile(
+    r"(?:^|(?<=[\s,.;:!?]))(?:u+h+|u+m+|e+r+m*|h+m+m*|a+h+)(?=[,.;:!?]|\s|$)",
+    re.IGNORECASE,
+)
+# Hyphenated initial-letter stutter like "s- spotify" or "o- o- open"
+_SYLLABLE_STUTTER_RE = re.compile(r"\b([a-z]{1,2})[-–—]+\s+(?=\1[a-z])", re.IGNORECASE)
+# Repeated single word stutter: "open open", "I I", "the the"
+_DUP_WORD_RE = re.compile(r"\b([A-Za-z']{1,16})(?:[\s,]+(?:\1\b))+", re.IGNORECASE)
+# Repeated 2-word phrase stutter: "can you can you", "open up open up"
+_DUP_PHRASE_RE = re.compile(r"\b([A-Za-z']+\s+[A-Za-z']+)(?:[\s,]+(?:\1\b))+", re.IGNORECASE)
+# False mid-sentence break before continuation ("Can you open up? Or spotify.")
+_FALSE_BREAK_RE = re.compile(r"([A-Za-z0-9])[?!.]\s+(?:(?:or|and|uh|um)\s+)+([A-Za-z0-9])", re.IGNORECASE)
+_QUESTION_START_RE = re.compile(
+    r"^(?:(?:hey\s+nue|nue|okay|ok|please|so|well)[,\s]+)*"
+    r"(?:what(?:'s|\s+is|\s+are|\s+do|\s+does|\s+did|\s+was|\s+were|\s+can|\s+should|\s+would)?|"
+    r"where(?:'s|\s+is|\s+are|\s+do|\s+did)?|"
+    r"when(?:'s|\s+is|\s+are|\s+do|\s+did)?|"
+    r"why(?:'s|\s+is|\s+are|\s+do|\s+does|\s+did)?|"
+    r"how(?:'s|\s+is|\s+are|\s+do|\s+does|\s+did|\s+much|\s+many|\s+long|\s+to)?|"
+    r"who(?:'s|\s+is|\s+are|\s+was|\s+were)?|"
+    r"which|can\s+you|could\s+you|would\s+you|will\s+you|do\s+you|does|did\s+you|"
+    r"is\s+(?:it|this|that|there|he|she)|are\s+(?:you|they|there|we)|have\s+you)\b",
+    re.IGNORECASE,
+)
+
+
+def clean_stutters_and_punctuate(text: str, is_final: bool = True) -> str:
+    """Filter vocal stutters/hesitations and restore accurate English punctuation."""
+    s = re.sub(r"\s+", " ", (text or "")).strip()
+    if not s:
+        return ""
+
+    # 1. Remove hesitation fillers and syllable stutters
+    s = _SYLLABLE_STUTTER_RE.sub("", s)
+    s = _FILLER_RE.sub("", s)
+    # Clean stray punctuation artifacts left after filler removal
+    s = re.sub(r"(?:^|\s)[,;]+(?=\s|$)", " ", s)
+    s = re.sub(r"\s+([,.;:!?])", r"\1", s)
+    s = re.sub(r"\s+", " ", s).strip(" ,;-")
+    if not s:
+        return ""
+
+    # 2. Collapse repeated stuttered phrases and words
+    s = _DUP_PHRASE_RE.sub(r"\1", s)
+    s = _DUP_WORD_RE.sub(r"\1", s)
+
+    # 3. Repair mid-sentence false breaks caused by pauses ("Can you open up? Or Spotify.")
+    def _repair_break(match: re.Match[str]) -> str:
+        tail = match.group(2)
+        return f"{match.group(1)} {tail}"
+
+    s = _FALSE_BREAK_RE.sub(_repair_break, s)
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        return ""
+
+    # 4. Capitalize standalone "i" and contractions ("i'm", "i'll", "i've", "i'd")
+    s = re.sub(r"\bi('(?:m|ll|ve|d))?\b", lambda m: "I" + (m.group(1) or ""), s)
+
+    # 5. Capitalize sentence starts
+    def _cap_first(val: str) -> str:
+        for idx, ch in enumerate(val):
+            if ch.isalpha():
+                return val[:idx] + ch.upper() + val[idx + 1 :]
+        return val
+
+    s = _cap_first(s)
+    s = re.sub(r"([.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), s)
+
+    # 6. Restore clean end-of-sentence punctuation on finalized utterances
+    if is_final:
+        # Remove trailing stray commas/colons/semicolons
+        s = s.rstrip(" ,;:-")
+        if s and s[-1] not in ".!?":
+            if _QUESTION_START_RE.match(s):
+                s += "?"
+            else:
+                s += "."
+        elif s.endswith(".") and _QUESTION_START_RE.match(s) and "?" not in s:
+            s = s[:-1] + "?"
+
+    return s
+
+
 def reconcile_transcript_lines(lines: Iterable[str]) -> str:
     """Merge streaming transcript lines without duplicating overlapping text."""
     merged_parts: list[str] = []
@@ -258,7 +343,7 @@ class MoonshineSTTEngine:
                 self._ingest_transcript_locked(transcript)
             except Exception:
                 pass
-            final_text = self._build_current_text_locked()
+            final_text = self._build_current_text_locked(is_final=True)
             cb = self._on_final
             self._close_stream_locked()
 
@@ -299,7 +384,8 @@ class MoonshineSTTEngine:
             )
         lines = [getattr(line, "text", "") for line in getattr(transcript, "lines", [])]
         merged = reconcile_transcript_lines(lines)
-        return apply_vocab_hints(merged, self.custom_vocab)
+        cleaned = clean_stutters_and_punctuate(merged, is_final=True)
+        return apply_vocab_hints(cleaned, self.custom_vocab)
 
     def close(self) -> None:
         with self._lock:
@@ -323,10 +409,11 @@ class MoonshineSTTEngine:
                 self._line_order.append(line_id)
             self._line_map[line_id] = text
 
-    def _build_current_text_locked(self) -> str:
+    def _build_current_text_locked(self, is_final: bool = False) -> str:
         ordered = [self._line_map[lid] for lid in self._line_order if lid in self._line_map]
         merged = reconcile_transcript_lines(ordered)
-        return apply_vocab_hints(merged, self.custom_vocab)
+        cleaned = clean_stutters_and_punctuate(merged, is_final=is_final)
+        return apply_vocab_hints(cleaned, self.custom_vocab)
 
     def _close_stream_locked(self) -> None:
         if self._stream is not None:

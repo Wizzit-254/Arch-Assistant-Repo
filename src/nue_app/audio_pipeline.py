@@ -264,9 +264,10 @@ class AudioDSP:
 
 
 class VoiceActivityDetector:
-    """Energy + Zero-Crossing Rate (ZCR) hybrid VAD with pre-roll & tail hangover.
+    """Energy + Zero-Crossing Rate (ZCR) hybrid VAD with pre-roll & stutter-tolerant hangover.
 
-    Preserves speech onset (250 ms pre-roll) and quiet word endings (450 ms tail hangover).
+    Preserves speech onset (250 ms pre-roll) and tolerates natural mid-sentence pauses
+    and stutters (default 1250 ms hangover) so utterances are never prematurely chopped.
     """
 
     def __init__(
@@ -274,7 +275,7 @@ class VoiceActivityDetector:
         sample_rate: int = TARGET_SAMPLE_RATE,
         frame_ms: int = FRAME_MS,
         pre_roll_ms: int = 250,
-        tail_hangover_ms: int = 450,
+        tail_hangover_ms: int = 1250,
         min_energy_threshold: float = 0.0085,
         energy_ratio: float = 2.6,
     ) -> None:
@@ -290,6 +291,10 @@ class VoiceActivityDetector:
         self._in_speech = False
         self._hangover_remaining = 0
         self._noise_floor = 0.003
+
+    def set_tail_hangover_ms(self, tail_hangover_ms: int) -> None:
+        clamped = max(450, min(2500, int(tail_hangover_ms)))
+        self.tail_hangover_frames = max(1, int(math.ceil(clamped / self.frame_ms)))
 
     @property
     def in_speech(self) -> bool:
@@ -483,6 +488,7 @@ class AudioCapturePipeline:
         on_barge_in: Optional[Callable[[], None]] = None,
         on_health: Optional[Callable[[FrameHealth], None]] = None,
         ring_capacity: int = 256,
+        tail_hangover_ms: int = 1250,
     ) -> None:
         self.device_index = device_index
         self.barge_in_guard = barge_in_guard or BargeInGuard()
@@ -493,7 +499,13 @@ class AudioCapturePipeline:
         self.on_health = on_health
 
         self.dsp = AudioDSP(sample_rate=TARGET_SAMPLE_RATE)
-        self.vad = VoiceActivityDetector(sample_rate=TARGET_SAMPLE_RATE)
+        self.vad = VoiceActivityDetector(
+            sample_rate=TARGET_SAMPLE_RATE,
+            tail_hangover_ms=tail_hangover_ms,
+        )
+
+    def set_tail_hangover_ms(self, tail_hangover_ms: int) -> None:
+        self.vad.set_tail_hangover_ms(tail_hangover_ms)
 
         self._ring: Deque[np.ndarray] = collections.deque(maxlen=max(32, ring_capacity))
         self._ring_lock = threading.Lock()

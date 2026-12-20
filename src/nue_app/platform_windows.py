@@ -149,6 +149,18 @@ class PlatformAdapter(abc.ABC):
     def scroll(self, direction: str, amount: int = 3) -> ActionResult:
         raise NotImplementedError
 
+    def open_url(self, url: str, offline_only: bool = False) -> ActionResult:
+        """Open a validated http/https URL in the user's default browser."""
+        return ActionResult(ok=False, code="NOT_SUPPORTED", message="URL opening is not supported on this adapter.")
+
+    def press_keys(self, combo: str) -> ActionResult:
+        """Send a safe keyboard shortcut or key press (e.g. 'enter', 'ctrl+c', 'ctrl+s')."""
+        return ActionResult(ok=False, code="NOT_SUPPORTED", message="Key press is not supported on this adapter.")
+
+    def system_summary(self) -> ActionResult:
+        """Return a concise local hardware/battery summary (CPU, RAM, disk, battery)."""
+        return ActionResult(ok=False, code="NOT_SUPPORTED", message="System summary is not supported on this adapter.")
+
 
 def _trigrams(s: str) -> set[str]:
     clean = f"  {s.lower().strip()}  "
@@ -960,6 +972,98 @@ class WindowsPlatformAdapter(PlatformAdapter):
         delta = _WHEEL_DELTA * steps if d == "up" else -_WHEEL_DELTA * steps
         _win_send_wheel(delta)
         return ActionResult(ok=True, code="OK", message=f"Scrolled {d}.")
+
+    def open_url(self, url: str, offline_only: bool = False) -> ActionResult:
+        clean = (url or "").strip()
+        if not clean:
+            return ActionResult(ok=False, code="INVALID_URL", message="No URL specified.")
+        if not clean.lower().startswith(("http://", "https://")):
+            clean = "https://" + clean
+        try:
+            assert_egress_allowed(clean, offline_only=offline_only)
+        except Exception as exc:
+            return ActionResult(ok=False, code="OFFLINE_BLOCKED", message=str(exc))
+        try:
+            import webbrowser
+
+            webbrowser.open(clean, new=2)
+            return ActionResult(ok=True, code="OK", message=f"Opened {clean}.", data={"url": clean})
+        except Exception as exc:
+            return ActionResult(ok=False, code="OPEN_URL_FAILED", message=f"Could not open URL: {exc}")
+
+    def press_keys(self, combo: str) -> ActionResult:
+        if sys.platform != "win32":
+            return ActionResult(ok=False, code="NOT_SUPPORTED", message="Key shortcuts require Windows.")
+        key_map = {
+            "enter": [0x0D],
+            "return": [0x0D],
+            "tab": [0x09],
+            "escape": [0x1B],
+            "esc": [0x1B],
+            "space": [0x20],
+            "backspace": [0x08],
+            "up": [0x26],
+            "down": [0x28],
+            "left": [0x25],
+            "right": [0x27],
+            "copy": [_VK_CONTROL, 0x43],
+            "ctrl+c": [_VK_CONTROL, 0x43],
+            "paste": [_VK_CONTROL, 0x56],
+            "ctrl+v": [_VK_CONTROL, 0x56],
+            "cut": [_VK_CONTROL, 0x58],
+            "ctrl+x": [_VK_CONTROL, 0x58],
+            "undo": [_VK_CONTROL, 0x5A],
+            "ctrl+z": [_VK_CONTROL, 0x5A],
+            "redo": [_VK_CONTROL, 0x59],
+            "ctrl+y": [_VK_CONTROL, 0x59],
+            "save": [_VK_CONTROL, 0x53],
+            "ctrl+s": [_VK_CONTROL, 0x53],
+            "select_all": [_VK_CONTROL, 0x41],
+            "ctrl+a": [_VK_CONTROL, 0x41],
+            "new_tab": [_VK_CONTROL, 0x54],
+            "ctrl+t": [_VK_CONTROL, 0x54],
+            "close_tab": [_VK_CONTROL, 0x57],
+            "ctrl+w": [_VK_CONTROL, 0x57],
+            "refresh": [0x74],  # F5
+            "f5": [0x74],
+            "minimize": [0x5B, 0x28],  # Win+Down
+            "maximize": [0x5B, 0x26],  # Win+Up
+            "desktop": [0x5B, 0x44],   # Win+D
+        }
+        norm = (combo or "").strip().lower().replace(" ", "_")
+        vks = key_map.get(norm)
+        if not vks:
+            return ActionResult(ok=False, code="UNKNOWN_KEY", message=f"Unsupported key shortcut '{combo}'.")
+        user32 = ctypes.windll.user32
+        seq = [_INPUT(type=_INPUT_KEYBOARD, union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=vk, dwFlags=0))) for vk in vks]
+        seq += [
+            _INPUT(type=_INPUT_KEYBOARD, union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=vk, dwFlags=_KEYEVENTF_KEYUP)))
+            for vk in reversed(vks)
+        ]
+        arr = (_INPUT * len(seq))(*seq)
+        user32.SendInput(len(seq), ctypes.byref(arr), ctypes.sizeof(_INPUT))
+        return ActionResult(ok=True, code="OK", message=f"Pressed {combo}.")
+
+    def system_summary(self) -> ActionResult:
+        try:
+            import psutil
+
+            cpu = psutil.cpu_percent(interval=0.15)
+            vm = psutil.virtual_memory()
+            disk = psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\")
+            parts = [
+                f"CPU is at {cpu:.0f} percent",
+                f"memory is {vm.percent:.0f} percent used ({vm.available / (1024**3):.1f} GB free of {vm.total / (1024**3):.1f} GB)",
+                f"drive C has {disk.free / (1024**3):.0f} GB free",
+            ]
+            bat = psutil.sensors_battery()
+            if bat is not None:
+                plug = "plugged in" if bat.power_plugged else "on battery"
+                parts.append(f"battery is at {bat.percent:.0f} percent ({plug})")
+            msg = "Here is your system status: " + ", ".join(parts) + "."
+            return ActionResult(ok=True, code="OK", message=msg)
+        except Exception as exc:
+            return ActionResult(ok=False, code="SYS_ERR", message=f"Could not read system status: {exc}")
 
 
 def get_platform_adapter(spotless_base_url: str = "http://127.0.0.1:9332") -> PlatformAdapter:

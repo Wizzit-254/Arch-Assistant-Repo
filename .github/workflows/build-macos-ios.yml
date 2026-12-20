@@ -56,4 +56,4 @@ jobs:
       - name: Type-check iOS SwiftUI companion source against iOS SDK
         run: |
           SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-          swiftc -typecheck -sdk "$SDK_PATH" -target arm64-apple-ios17.0-simulator ios/ArchNueCompanion/ArchNueCompanionApp.swift
+          swiftc -typecheck -parse-as-library -sdk "$SDK_PATH" -target arm64-apple-ios17.0-simulator ios/ArchNueCompanion/ArchNueCompanionApp.swift

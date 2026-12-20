@@ -191,7 +191,7 @@ def get_data_dir(override: Optional[str | Path] = None) -> Path:
 class NueSettings:
     """Persisted user settings for Nue Desktop Assistant."""
 
-    offline_only: bool = True
+    offline_only: bool = False
     kokoro_voice: str = DEFAULT_VOICE_ID
     speech_speed: float = 1.0
     speak_replies: bool = True
@@ -199,6 +199,10 @@ class NueSettings:
     wake_word_enabled: bool = False
     custom_vocab: list[str] = field(default_factory=lambda: list(DEFAULT_CUSTOM_VOCAB))
     opacity: float = 0.96
+    pause_tolerance_ms: int = 1250
+    pill_x: Optional[int] = None
+    pill_y: Optional[int] = None
+    schema_version: int = 2
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "NueSettings":
@@ -234,8 +238,29 @@ class NueSettings:
         if not custom_vocab:
             custom_vocab = list(DEFAULT_CUSTOM_VOCAB)
 
+        try:
+            pause_ms = int(raw.get("pause_tolerance_ms", defaults.pause_tolerance_ms))
+        except (TypeError, ValueError):
+            pause_ms = defaults.pause_tolerance_ms
+        pause_ms = max(500, min(2500, pause_ms))
+
+        def _opt_int(val: Any) -> Optional[int]:
+            if val is None or val == "":
+                return None
+            try:
+                return int(val)
+            except (TypeError, ValueError):
+                return None
+
+        raw_schema = _opt_int(raw.get("schema_version")) or 1
+        # Migrate legacy v1 settings where offline_only defaulted to True unintentionally
+        offline_val = bool(raw.get("offline_only", defaults.offline_only))
+        if raw_schema < 2:
+            offline_val = False
+            pause_ms = max(pause_ms, 1250)
+
         return cls(
-            offline_only=bool(raw.get("offline_only", defaults.offline_only)),
+            offline_only=offline_val,
             kokoro_voice=voice,
             speech_speed=speed,
             speak_replies=bool(raw.get("speak_replies", defaults.speak_replies)),
@@ -243,6 +268,10 @@ class NueSettings:
             wake_word_enabled=bool(raw.get("wake_word_enabled", False)),
             custom_vocab=custom_vocab,
             opacity=opacity,
+            pause_tolerance_ms=pause_ms,
+            pill_x=_opt_int(raw.get("pill_x")),
+            pill_y=_opt_int(raw.get("pill_y")),
+            schema_version=2,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -274,7 +303,10 @@ class SettingsStore:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
                 if not isinstance(raw, dict):
                     raw = {}
+                needs_migrate = int(raw.get("schema_version", 1) or 1) < 2
                 self._settings = NueSettings.from_dict(raw)
+                if needs_migrate:
+                    self._write_locked(self._settings)
             except Exception:
                 self._settings = NueSettings()
             return self._settings

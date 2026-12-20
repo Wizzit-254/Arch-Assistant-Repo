@@ -1329,6 +1329,49 @@
   }
   .attach-option:hover{ background: var(--panel-2); color: var(--text); }
   .attach-option svg{ width:14px; height:14px; }
+  .attach-chip.is-img{ padding:3px 9px 3px 4px; gap:7px; }
+  .attach-chip .ac-thumb{
+    width:22px; height:22px; border-radius:6px; object-fit:cover;
+    border:1px solid var(--border); flex-shrink:0; display:block;
+  }
+  .attach-chip .ac-size{ font-size:10px; opacity:0.65; flex-shrink:0; }
+
+  /* Antigravity-style pinned file chips & inline images inside chat messages */
+  .msg-attachments{
+    display:flex; flex-direction:column; gap:8px; margin-bottom:8px;
+  }
+  .msg-file-chips{
+    display:flex; flex-wrap:wrap; gap:6px;
+  }
+  .msg-file-chip{
+    display:inline-flex; align-items:center; gap:6px; max-width:260px;
+    padding:4px 10px; border-radius:999px;
+    background: var(--panel-2); border:1px solid var(--border);
+    font-size:11.5px; color: var(--text-dim); font-weight:500;
+  }
+  .msg-file-chip svg{ width:12px; height:12px; opacity:0.8; flex-shrink:0; color: var(--accent); }
+  .msg-file-chip .mfc-name{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .msg-file-chip .mfc-size{ font-size:10px; opacity:0.6; flex-shrink:0; }
+  .msg-img-grid{
+    display:flex; flex-wrap:wrap; gap:8px;
+  }
+  .msg-img-thumb{
+    max-width:280px; max-height:220px; border-radius:10px;
+    object-fit:contain; display:block; cursor:zoom-in;
+    border:1px solid var(--border); background: rgba(0,0,0,0.18);
+    transition: transform .15s var(--ease), border-color .15s var(--ease);
+  }
+  .msg-img-thumb:hover{ transform: scale(1.015); border-color: var(--accent-dim); }
+  .composer.drag-over{ border-color: var(--accent) !important; box-shadow: 0 0 0 2px var(--accent-glow); }
+  .img-lightbox{
+    position:fixed; inset:0; z-index:200; background:rgba(0,0,0,0.82);
+    display:none; align-items:center; justify-content:center; padding:24px; cursor:zoom-out;
+  }
+  .img-lightbox.open{ display:flex; }
+  .img-lightbox img{
+    max-width:92vw; max-height:90vh; border-radius:12px;
+    box-shadow:0 24px 70px rgba(0,0,0,0.65); object-fit:contain;
+  }
 
   /* ===================== DEEP SEARCH TOGGLE ===================== */
   .tool-btn.search-on{ background: var(--accent-glow); color: var(--accent); }
@@ -4314,8 +4357,32 @@ function formatNumberMath(n){
   return sign + a.toFixed(4).replace(/\.?0+$/, '');
 }
 
+function stripMarkdownAsterisks(raw){
+  // Strip Markdown bold/italic asterisks and ### heading prefixes in prose
+  // while leaving LaTeX math delimiters and code spans untouched.
+  if(!raw) return '';
+  const mathSlots = [];
+  let s = String(raw).replace(/(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$[^$\n]+\$)/g, (m) => {
+    mathSlots.push(m);
+    return '\u0003MATH' + mathSlots.length + '\u0003';
+  });
+  // Convert Markdown headings (### Title -> Title)
+  s = s.replace(/(^|\n)[ \t]{0,3}#{1,6}[ \t]+/g, '$1');
+  // Convert asterisk bullet lists (* item -> - item)
+  s = s.replace(/(^|\n)([ \t]*)\*[ \t]+/g, '$1$2- ');
+  // Strip bold/italic emphasis wrappers (***x***, **x**, __x__, *x*)
+  s = s.replace(/\*\*\*([^*\n]+?)\*\*\*/g, '$1');
+  s = s.replace(/\*\*([^*\n]+?)\*\*/g, '$1');
+  s = s.replace(/__([^_\n]+?)__/g, '$1');
+  s = s.replace(/(^|[^\w\\])\*([^*\n]+?)\*(?=[^\w]|$)/g, '$1$2');
+  // Remove any leftover dangling double asterisks from streamed chunks
+  s = s.replace(/\*\*/g, '');
+  s = s.replace(/\u0003MATH(\d+)\u0003/g, (m, i) => mathSlots[Number(i) - 1] || '');
+  return s;
+}
+
 function proseMath(raw){
-  // escape, shield inline code from math transforms, then format
+  // escape, shield inline code from math transforms, strip Markdown asterisks, then format
   if(!raw) return '';
   // evaluate <compute>expr</compute> blocks with exact arithmetic first,
   // so numeric results are always correct (never model-hallucinated).
@@ -4324,11 +4391,13 @@ function proseMath(raw){
     if(val === null) return m; // leave untouched if it isn't safe arithmetic
     return '\\(' + formatNumberMath(val) + '\\)';
   });
+  // Shield inline code before stripping Markdown asterisks so `*ptr` in backticks stays intact.
+  const rawCodes = [];
+  raw = raw.replace(/`([^`]+)`/g, (m, inner) => { rawCodes.push(inner); return '\u0001CODE' + rawCodes.length + '\u0001'; });
+  raw = stripMarkdownAsterisks(raw);
   let esc = escapeHtml(raw);
-  const codes = [];
-  esc = esc.replace(/`([^`]+)`/g, (m, inner) => { codes.push(inner); return '\u0001CODE' + codes.length + '\u0001'; });
   esc = formatMath(esc);
-  esc = esc.replace(/\u0001CODE(\d+)\u0001/g, (m, i) => '<code>' + codes[Number(i) - 1] + '</code>');
+  esc = esc.replace(/\u0001CODE(\d+)\u0001/g, (m, i) => '<code>' + escapeHtml(rawCodes[Number(i) - 1] || '') + '</code>');
   return esc;
 }
 
@@ -4544,9 +4613,8 @@ async function askChat(chat, opts){
   activeController = new AbortController();
 
   // Snapshot ONLY the messages that existed before we add the assistant placeholder.
-  // Send the newest turns (server also trims to its context budget), so
-  // follow-ups like "repeat that" or "continue" resolve in the same chat.
-  const msgs = chat.messages.slice(-14).map(m => ({ role: m.role, content: m.text }));
+  // Build multimodal OpenAI-compatible payloads when images or files are attached.
+  const msgs = chat.messages.slice(-14).map(m => buildApiMessage(m));
   const assistantMsg = { role:'assistant', text:'', _streaming: true, search: !!opts.search };
   chat.messages.push(assistantMsg);
   saveChats();
@@ -4731,7 +4799,24 @@ function postApi(path, body){
 }
 
 function saveChats(){
-  try { localStorage.setItem('arch.chats.v1', JSON.stringify(chats)); } catch(e){}
+  try {
+    localStorage.setItem('arch.chats.v1', JSON.stringify(chats));
+  } catch(e){
+    // If large inline image data URLs exceed localStorage quota, store lightweight metadata for older images
+    try {
+      const compact = chats.map((c, idx) => ({
+        ...c,
+        messages: (c.messages || []).map(m => {
+          if(!Array.isArray(m.attachments)) return m;
+          return {
+            ...m,
+            attachments: m.attachments.map(a => (a && a.kind === 'image' && idx > 2) ? { kind: 'image', name: a.name, mime: a.mime, size: a.size } : a)
+          };
+        })
+      }));
+      localStorage.setItem('arch.chats.v1', JSON.stringify(compact));
+    } catch(e2){}
+  }
 }
 function loadChats(){
   try {
@@ -5632,7 +5717,15 @@ function makeMsgRow(m){
   bubbleWrap.appendChild(nameEl);
   const bubble = document.createElement('div');
   bubble.className = 'msg-bubble';
-  bubble.innerHTML = renderMsgHtml(m.text);
+  if(m.role === 'user' && Array.isArray(m.attachments) && m.attachments.length){
+    bubble.appendChild(renderMsgAttachmentsEl(m.attachments));
+  }
+  if(m.text && m.text.trim()){
+    const textWrap = document.createElement('div');
+    textWrap.className = 'msg-text-body';
+    textWrap.innerHTML = renderMsgHtml(m.text);
+    bubble.appendChild(textWrap);
+  }
   if(window.MathJax && typeof MathJax.typesetPromise==='function'){try{MathJax.typesetPromise([bubble]).catch(()=>{});}catch(e){}}
   bubbleWrap.appendChild(bubble);
   content.appendChild(bubbleWrap);
@@ -5690,11 +5783,14 @@ document.getElementById('chatBackBtn').addEventListener('click', () => showView(
 
 function sendReplyInChat(){
   const inp = document.getElementById('input2');
-  const text = withAttachments(inp.value.trim());
-  if(!text || !currentChatId) return;
+  const rawText = inp.value.trim();
+  const taken = takeAttachments();
+  if((!rawText && !taken.length) || !currentChatId) return;
   const chat = chats.find(c => c.id === currentChatId);
   if(!chat) return;
-  chat.messages.push({role:'user', text});
+  const userMsg = { role:'user', text: rawText };
+  if(taken.length) userMsg.attachments = taken;
+  chat.messages.push(userMsg);
   inp.value = '';
   inp.style.height = 'auto';
   document.getElementById('sendBtn2').classList.remove('active');
@@ -5710,7 +5806,7 @@ input2.addEventListener('blur', () => composer2.classList.remove('focused'));
 input2.addEventListener('input', () => {
   input2.style.height = 'auto';
   input2.style.height = Math.min(input2.scrollHeight, 200) + 'px';
-  sendBtn2.classList.toggle('active', input2.value.trim().length > 0);
+  sendBtn2.classList.toggle('active', input2.value.trim().length > 0 || attachments.length > 0);
   if(copyInputBtn2){ copyInputBtn2.style.display = input2.value.trim().length > 0 ? 'flex' : 'none'; }
 });
 input2.addEventListener('keydown', (e) => {
@@ -5982,27 +6078,108 @@ document.querySelectorAll('.attach-option').forEach(opt => {
 attachFiles.addEventListener('change', () => { readAttachFiles(attachFiles.files); attachFiles.value = ''; });
 attachFolder.addEventListener('change', () => { readAttachFiles(attachFolder.files); attachFolder.value = ''; });
 
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+const BINARY_NON_IMAGE_EXT_RE = /\.(pdf|zip|rar|7z|tar|gz|exe|dll|bin|so|dylib|dmg|msi|iso|mp3|wav|flac|ogg|mp4|mkv|mov|avi|webm|woff2?|ttf|otf|ico|docx?|xlsx?|pptx?)$/i;
+
+function isImageFile(f){
+  return (f && typeof f.type === 'string' && /^image\//i.test(f.type)) || (f && IMAGE_EXT_RE.test(f.name || ''));
+}
+function formatBytesShort(n){
+  if(!n || n < 0) return '';
+  if(n < 1024) return n + ' B';
+  if(n < 1024 * 1024) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
+}
+function compressImageDataUrl(dataUrl, mime, cb){
+  const img = new Image();
+  img.onload = () => {
+    const MAX_DIM = 1400;
+    let w = img.naturalWidth || img.width;
+    let h = img.naturalHeight || img.height;
+    if(w <= MAX_DIM && h <= MAX_DIM && dataUrl.length < 1_500_000){
+      cb(dataUrl, mime || 'image/png');
+      return;
+    }
+    const scale = Math.min(1, MAX_DIM / Math.max(w, h));
+    w = Math.max(1, Math.round(w * scale));
+    h = Math.max(1, Math.round(h * scale));
+    try {
+      const cv = document.createElement('canvas');
+      cv.width = w; cv.height = h;
+      const ctx = cv.getContext('2d');
+      ctx.drawImage(img, 0, 0, w, h);
+      const outMime = (mime === 'image/png' && dataUrl.length < 2_000_000) ? 'image/png' : 'image/jpeg';
+      const outUrl = cv.toDataURL(outMime, 0.88);
+      cb(outUrl, outMime);
+    } catch(e){
+      cb(dataUrl, mime || 'image/png');
+    }
+  };
+  img.onerror = () => cb(dataUrl, mime || 'image/png');
+  img.src = dataUrl;
+}
+function updateSendButtonsForAttachments(){
+  const hasAtt = attachments.length > 0;
+  const inp1 = document.getElementById('input');
+  const sb1 = document.getElementById('sendBtn');
+  if(sb1 && inp1) sb1.classList.toggle('active', hasAtt || inp1.value.trim().length > 0);
+  const inp2 = document.getElementById('input2');
+  const sb2 = document.getElementById('sendBtn2');
+  if(sb2 && inp2) sb2.classList.toggle('active', hasAtt || inp2.value.trim().length > 0);
+}
 function readAttachFiles(fileList){
-  Array.from(fileList).slice(0, 8).forEach(f => {
-    if(f.size > 300 * 1024){
-      addAttachment({ name: f.name, content: '[skipped: file > 300 KB]' });
+  Array.from(fileList || []).slice(0, 8).forEach(f => {
+    if(isImageFile(f)){
+      if(f.size > 12 * 1024 * 1024){
+        addAttachment({ kind: 'file', name: f.name, size: f.size, content: '[skipped: image > 12 MB]' });
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const rawUrl = String(reader.result || '');
+        if(!rawUrl.startsWith('data:image/')){
+          addAttachment({ kind: 'file', name: f.name, size: f.size, content: '[could not decode image]' });
+          return;
+        }
+        compressImageDataUrl(rawUrl, f.type || 'image/png', (finalUrl, finalMime) => {
+          addAttachment({ kind: 'image', name: f.name || 'image.png', mime: finalMime, size: f.size, dataUrl: finalUrl });
+        });
+      };
+      reader.onerror = () => addAttachment({ kind: 'file', name: f.name, size: f.size, content: '[could not read image]' });
+      reader.readAsDataURL(f);
+      return;
+    }
+    if(BINARY_NON_IMAGE_EXT_RE.test(f.name || '')){
+      addAttachment({ kind: 'file', name: f.name, size: f.size, content: '[binary file attached: ' + f.name + ' (' + formatBytesShort(f.size) + ')]' });
+      return;
+    }
+    if(f.size > 500 * 1024){
+      addAttachment({ kind: 'file', name: f.name, size: f.size, content: '[skipped: file > 500 KB]' });
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
-      addAttachment({ name: f.name, content: String(reader.result || '').slice(0, 200000) });
+      const txt = String(reader.result || '');
+      // Guard against misnamed binary files containing null bytes
+      if(/\u0000/.test(txt.slice(0, 2048))){
+        addAttachment({ kind: 'file', name: f.name, size: f.size, content: '[binary file attached: ' + f.name + ']' });
+        return;
+      }
+      addAttachment({ kind: 'file', name: f.name, size: f.size, content: txt.slice(0, 200000) });
     };
-    reader.onerror = () => addAttachment({ name: f.name, content: '[could not read file]' });
+    reader.onerror = () => addAttachment({ kind: 'file', name: f.name, size: f.size, content: '[could not read file]' });
     reader.readAsText(f);
   });
 }
 function addAttachment(a){
   attachments.push(a);
   renderAttachChips();
+  updateSendButtonsForAttachments();
 }
 function removeAttachmentAt(i){
   attachments.splice(i, 1);
   renderAttachChips();
+  updateSendButtonsForAttachments();
 }
 function renderAttachChips(){
   ['attachChips', 'attachChips2'].forEach(id => {
@@ -6011,10 +6188,15 @@ function renderAttachChips(){
     el.innerHTML = '';
     attachments.forEach((a, i) => {
       const chip = document.createElement('div');
-      chip.className = 'attach-chip';
+      chip.className = 'attach-chip' + (a.kind === 'image' ? ' is-img' : '');
+      const iconHtml = (a.kind === 'image' && a.dataUrl)
+        ? `<img class="ac-thumb" src="${escapeHtml(a.dataUrl)}" alt="${escapeHtml(a.name)}">`
+        : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
+      const sizeHtml = a.size ? `<span class="ac-size">${escapeHtml(formatBytesShort(a.size))}</span>` : '';
       chip.innerHTML = `
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 11.5l6.2-6.2a3.5 3.5 0 015 5L9.9 20a4.2 4.2 0 01-6-6L14.6 3.4"/></svg>
+        ${iconHtml}
         <span class="ac-name">${escapeHtml(a.name)}</span>
+        ${sizeHtml}
         <span class="ac-x" title="Remove">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </span>`;
@@ -6023,25 +6205,129 @@ function renderAttachChips(){
     });
   });
 }
-function withAttachments(text){
-  if(!attachments.length) return text;
-  // Cap attached file content so big files can't blow the context window
-  // (which made the model stop mid-answer). 6k chars/file, 12k total.
-  let total = 0;
-  const blocks = attachments.map(a => {
-     const ext = (a.name.split('.').pop() || '');
-    const lang = LANG_BY_EXT[ext] || ext;
-    let content = String(a.content || '');
-    if(content.length > 6000) content = content.slice(0, 6000) + '\n…(file truncated to first 6000 chars)';
-    if(total + content.length > 12000) content = content.slice(0, Math.max(0, 12000 - total)) + '\n…(truncated: attachment budget reached)';
-    total += content.length;
-    return `**FILE: ${a.name}**\n\`\`\`${lang}\n${content}\n\`\`\``;
-  }).join('\n\n');
-  const out = text + '\n\n--- Attached Files — refer to these for context. ---\n' + blocks;
+function takeAttachments(){
+  if(!attachments.length) return [];
+  const taken = attachments.slice();
   attachments = [];
   renderAttachChips();
-  return out;
+  updateSendButtonsForAttachments();
+  return taken;
 }
+function openImageLightbox(src, alt){
+  let lb = document.getElementById('imgLightbox');
+  if(!lb){
+    lb = document.createElement('div');
+    lb.id = 'imgLightbox';
+    lb.className = 'img-lightbox';
+    lb.innerHTML = '<img alt="">';
+    lb.addEventListener('click', () => lb.classList.remove('open'));
+    document.body.appendChild(lb);
+  }
+  const img = lb.querySelector('img');
+  img.src = src;
+  img.alt = alt || '';
+  lb.classList.add('open');
+}
+function renderMsgAttachmentsEl(list){
+  const wrap = document.createElement('div');
+  wrap.className = 'msg-attachments';
+  const files = list.filter(a => a && a.kind !== 'image');
+  const imgs = list.filter(a => a && a.kind === 'image' && a.dataUrl);
+  if(files.length){
+    const row = document.createElement('div');
+    row.className = 'msg-file-chips';
+    files.forEach(f => {
+      const chip = document.createElement('span');
+      chip.className = 'msg-file-chip';
+      chip.title = f.name;
+      chip.innerHTML =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>' +
+        '<span class="mfc-name">' + escapeHtml(f.name) + '</span>' +
+        (f.size ? '<span class="mfc-size">' + escapeHtml(formatBytesShort(f.size)) + '</span>' : '');
+      row.appendChild(chip);
+    });
+    wrap.appendChild(row);
+  }
+  if(imgs.length){
+    const grid = document.createElement('div');
+    grid.className = 'msg-img-grid';
+    imgs.forEach(imgItem => {
+      const im = document.createElement('img');
+      im.className = 'msg-img-thumb';
+      im.src = imgItem.dataUrl;
+      im.alt = imgItem.name || 'Attached image';
+      im.loading = 'lazy';
+      im.addEventListener('click', () => openImageLightbox(imgItem.dataUrl, imgItem.name));
+      grid.appendChild(im);
+    });
+    wrap.appendChild(grid);
+  }
+  return wrap;
+}
+function buildApiMessage(m){
+  const baseText = String(m.text || '');
+  const list = Array.isArray(m.attachments) ? m.attachments : [];
+  if(m.role !== 'user' || !list.length){
+    return { role: m.role, content: baseText };
+  }
+  const files = list.filter(a => a && a.kind !== 'image');
+  const imgs = list.filter(a => a && a.kind === 'image' && a.dataUrl);
+  let textPart = baseText;
+  if(files.length){
+    let total = 0;
+    const blocks = files.map(a => {
+      const ext = (a.name.split('.').pop() || '').toLowerCase();
+      const lang = LANG_BY_EXT[ext] || ext;
+      let content = String(a.content || '');
+      if(content.length > 6000) content = content.slice(0, 6000) + '\n…(file truncated to first 6000 chars)';
+      if(total + content.length > 12000) content = content.slice(0, Math.max(0, 12000 - total)) + '\n…(truncated: attachment budget reached)';
+      total += content.length;
+      return `FILE: ${a.name}\n\`\`\`${lang}\n${content}\n\`\`\``;
+    }).join('\n\n');
+    textPart = (textPart ? textPart + '\n\n' : '') + '--- Attached Files (reference context) ---\n' + blocks;
+  }
+  if(imgs.length){
+    const parts = [
+      { type: 'text', text: textPart || 'Please analyze this image and answer clearly.' },
+      ...imgs.map(img => ({ type: 'image_url', image_url: { url: img.dataUrl } }))
+    ];
+    return { role: 'user', content: parts };
+  }
+  return { role: 'user', content: textPart };
+}
+// Paste & drag-and-drop support for images and files in both composers
+['composer', 'composer2'].forEach(cid => {
+  const box = document.getElementById(cid);
+  if(!box) return;
+  box.addEventListener('dragover', (e) => { e.preventDefault(); box.classList.add('drag-over'); });
+  box.addEventListener('dragleave', () => box.classList.remove('drag-over'));
+  box.addEventListener('drop', (e) => {
+    e.preventDefault();
+    box.classList.remove('drag-over');
+    if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length){
+      readAttachFiles(e.dataTransfer.files);
+    }
+  });
+});
+['input', 'input2'].forEach(iid => {
+  const el = document.getElementById(iid);
+  if(!el) return;
+  el.addEventListener('paste', (e) => {
+    const items = e.clipboardData && e.clipboardData.items;
+    if(!items) return;
+    const files = [];
+    for(const item of items){
+      if(item.kind === 'file'){
+        const f = item.getAsFile();
+        if(f) files.push(f);
+      }
+    }
+    if(files.length){
+      e.preventDefault();
+      readAttachFiles(files);
+    }
+  });
+});
 
 // Language mapping for file extensions
 const LANG_BY_EXT = {
@@ -6123,18 +6409,18 @@ input.addEventListener('blur', () => composer.classList.remove('focused'));
 input.addEventListener('input', () => {
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, 200) + 'px';
-  sendBtn.classList.toggle('active', input.value.trim().length > 0);
+  sendBtn.classList.toggle('active', input.value.trim().length > 0 || attachments.length > 0);
   const cb = document.getElementById('copyInputBtn');
   if(cb){ cb.style.display = input.value.trim().length > 0 ? 'flex' : 'none'; }
 });
 input.addEventListener('keydown', (e) => {
   if(e.key === 'Enter' && !e.shiftKey){
     e.preventDefault();
-    if(input.value.trim().length > 0) startNewChatFromHome();
+    if(input.value.trim().length > 0 || attachments.length > 0) startNewChatFromHome();
   }
 });
 sendBtn.addEventListener('click', () => {
-  if(input.value.trim().length > 0) startNewChatFromHome();
+  if(input.value.trim().length > 0 || attachments.length > 0) startNewChatFromHome();
 });
 
 const copyInputBtn = document.getElementById('copyInputBtn');
@@ -6182,11 +6468,20 @@ if(copyInputBtn2){
 }
 
 function startNewChatFromHome(){
-  const text = withAttachments(input.value.trim());
+  const rawText = input.value.trim();
+  const taken = takeAttachments();
+  if(!rawText && !taken.length) return;
+  const fallbackTitle = taken.length ? (taken[0].kind === 'image' ? 'Image: ' + taken[0].name : taken[0].name) : 'New Chat';
+  const titleSrc = rawText || fallbackTitle;
   const id = 'c' + Date.now();
+  const userMsg = { role:'user', text: rawText };
+  if(taken.length) userMsg.attachments = taken;
   const newChat = {
-    id, title: text.length > 40 ? text.slice(0,40) + '…' : text, preview: text, archived:false,
-    messages: [{role:'user', text}]
+    id,
+    title: titleSrc.length > 40 ? titleSrc.slice(0,40) + '…' : titleSrc,
+    preview: rawText || fallbackTitle,
+    archived: false,
+    messages: [userMsg]
   };
 
   chats.unshift(newChat);

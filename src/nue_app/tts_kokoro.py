@@ -191,6 +191,16 @@ class KokoroTTSEngine:
         self._play_thread: Optional[threading.Thread] = None
         self._play_gen: int = 0
 
+    def warm_up_async(self) -> None:
+        """Pre-load Kokoro-82M on CPUExecutionProvider in the background at startup
+        so the very first AI response speaks immediately with zero cold-load delay."""
+        def _warm() -> None:
+            try:
+                self.ensure_loaded()
+            except Exception:
+                pass
+        threading.Thread(target=_warm, name="nue-kokoro-warmup", daemon=True).start()
+
     def ensure_loaded(self) -> None:
         """Lazy-load Kokoro-82M strictly on CPUExecutionProvider."""
         with self._model_lock:
@@ -320,27 +330,58 @@ class KokoroTTSEngine:
             spec = get_voice_spec(voice_id)
             clamped_speed = max(0.5, min(2.0, float(speed)))
 
+            import queue
+
+            audio_q: "queue.Queue[Optional[np.ndarray]]" = queue.Queue(maxsize=3)
+
+            def _producer() -> None:
+                try:
+                    for chunk in chunks:
+                        if self._is_cancelled(gen):
+                            break
+                        with self._model_lock:
+                            raw, _ = self._kokoro.create(
+                                chunk,
+                                voice=spec.voice_id,
+                                speed=clamped_speed,
+                                lang=spec.lang,
+                            )
+                        audio = normalize_audio(raw)
+                        if audio.size == 0:
+                            continue
+                        while not self._is_cancelled(gen):
+                            try:
+                                audio_q.put(audio, timeout=0.05)
+                                break
+                            except queue.Full:
+                                continue
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        audio_q.put(None, timeout=0.2)
+                    except Exception:
+                        pass
+
+            prod_thread = threading.Thread(target=_producer, name="nue-kokoro-synth", daemon=True)
+            prod_thread.start()
+
             with sd.OutputStream(
                 samplerate=KOKORO_SAMPLE_RATE,
                 channels=1,
                 dtype="float32",
                 blocksize=480,  # 20 ms chunks at 24 kHz for <40 ms stop latency
             ) as stream:
-                for chunk in chunks:
+                while True:
                     if self._is_cancelled(gen):
                         cancelled = True
                         break
-
-                    with self._model_lock:
-                        raw, _ = self._kokoro.create(
-                            chunk,
-                            voice=spec.voice_id,
-                            speed=clamped_speed,
-                            lang=spec.lang,
-                        )
-                    audio = normalize_audio(raw)
-                    if audio.size == 0:
+                    try:
+                        audio = audio_q.get(timeout=0.05)
+                    except queue.Empty:
                         continue
+                    if audio is None:
+                        break
 
                     if not started:
                         started = True

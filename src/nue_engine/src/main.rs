@@ -49,7 +49,204 @@ const EMBEDDED_ANSWER_POLICY: &str = include_str!("../../../prompts/answer-polic
 pub(crate) const DEEP_THINK_DIRECTIVE: &str = "Deep Think mode: Internally plan your approach, critique your draft for logic errors, edge cases, and missing steps, then revise before answering. Output ONLY the final, polished answer - never expose raw chain-of-thought or <think> tags.";
 
 /// Honest disclosure prepended when Deep Think runs on Tier 0 local hardware.
-pub(crate) const TIER0_DEEP_THINK_DISCLOSURE: &str = "> *Note: Deep Think is running locally on Tier 0 hardware (<=10 GB RAM), so reasoning depth is bounded for speed and stability.*\n\n";
+pub(crate) const TIER0_DEEP_THINK_DISCLOSURE: &str = "Note: Deep Think is running locally on Tier 0 hardware (<=10 GB RAM), so reasoning depth is bounded for speed and stability.\n\n";
+
+/// Strip decorative Markdown asterisks (**bold**, *italic*) and ### headings
+/// from plain prose while preserving fenced code blocks (` ``` `) untouched.
+pub(crate) fn strip_markdown_prose(input: &str) -> String {
+    if input.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut in_code_fence = false;
+    for (idx, line) in input.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let trimmed_start = line.trim_start();
+        if trimmed_start.starts_with("```") {
+            in_code_fence = !in_code_fence;
+            out.push_str(line);
+            continue;
+        }
+        if in_code_fence {
+            out.push_str(line);
+            continue;
+        }
+        let mut s = line.to_string();
+        // Strip leading markdown headings: ### Title -> Title
+        let leading_ws_len = s.len() - s.trim_start().len();
+        let rest = &s[leading_ws_len..];
+        let hash_count = rest.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hash_count) && rest.as_bytes().get(hash_count) == Some(&b' ') {
+            s = format!("{}{}", &s[..leading_ws_len], &rest[hash_count + 1..]);
+        }
+        // Convert leading "* " bullet to "- "
+        let lw = s.len() - s.trim_start().len();
+        if s[lw..].starts_with("* ") {
+            s = format!("{}- {}", &s[..lw], &s[lw + 2..]);
+        }
+        // Strip ** and __ bold markers outside inline backtick spans
+        let mut cleaned = String::with_capacity(s.len());
+        let chars: Vec<char> = s.chars().collect();
+        let mut i = 0usize;
+        let mut in_tick = false;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '`' {
+                in_tick = !in_tick;
+                cleaned.push(c);
+                i += 1;
+                continue;
+            }
+            if !in_tick && c == '*' {
+                if i + 1 < chars.len() && chars[i + 1] == '*' {
+                    // Drop ** or *** emphasis delimiters
+                    i += 2;
+                    if i < chars.len() && chars[i] == '*' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                // Check for single-asterisk *italic* wrapper: preceded by start/space/punct and closed later on same line
+                let prev_ok = i == 0 || !chars[i - 1].is_alphanumeric();
+                let next_ok = i + 1 < chars.len() && !chars[i + 1].is_whitespace() && chars[i + 1] != '*';
+                if prev_ok && next_ok {
+                    if let Some(rel_end) = chars[i + 1..].iter().position(|&ch| ch == '*' || ch == '`') {
+                        let end_idx = i + 1 + rel_end;
+                        if chars[end_idx] == '*' && end_idx > i + 1 && !chars[end_idx - 1].is_whitespace() {
+                            for &inner in &chars[i + 1..end_idx] {
+                                cleaned.push(inner);
+                            }
+                            i = end_idx + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            cleaned.push(c);
+            i += 1;
+        }
+        out.push_str(&cleaned);
+    }
+    out
+}
+
+/// Extract base64 payload from a `data:image/...;base64,<data>` URL.
+fn extract_data_url_b64(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if let Some(idx) = trimmed.find(";base64,") {
+        let b64 = trimmed[idx + 8..].trim();
+        if !b64.is_empty() {
+            return Some(b64.to_string());
+        }
+    }
+    None
+}
+
+/// Run offline Windows.Media.Ocr on a base64-encoded image so CPU-only offline models
+/// can still read text/questions inside attached screenshots and photos.
+#[cfg(windows)]
+fn ocr_base64_image_windows(b64: &str) -> Option<String> {
+    let tmp = std::env::temp_dir().join(format!(
+        "arch_img_ocr_{}_{}.png",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let b64_file = tmp.with_extension("b64");
+    if std::fs::write(&b64_file, b64).is_err() {
+        return None;
+    }
+    let ps = format!(
+        "$ErrorActionPreference='Stop'; \
+         $bytes=[Convert]::FromBase64String([IO.File]::ReadAllText('{}')); \
+         [IO.File]::WriteAllBytes('{}', $bytes); \
+         Add-Type -AssemblyName System.Runtime.WindowsRuntime; \
+         $asTaskGeneric=([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]; \
+         Function Await($WinRtTask,$ResultType){{ $asTask=$asTaskGeneric.MakeGenericMethod($ResultType); $netTask=$asTask.Invoke($null,@($WinRtTask)); $netTask.Wait(-1)|Out-Null; $netTask.Result }}; \
+         [Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]|Out-Null; \
+         [Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]|Out-Null; \
+         [Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]|Out-Null; \
+         $sf=Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{}')) ([Windows.Storage.StorageFile]); \
+         $st=Await ($sf.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]); \
+         $dec=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($st)) ([Windows.Graphics.Imaging.BitmapDecoder]); \
+         $bmp=Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]); \
+         $ocr=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); \
+         $res=Await ($ocr.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult]); \
+         $st.Dispose(); \
+         Write-Output $res.Text",
+        b64_file.display().to_string().replace('\'', "''"),
+        tmp.display().to_string().replace('\'', "''"),
+        tmp.display().to_string().replace('\'', "''"),
+    );
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+        .creation_flags(0x0800_0000)
+        .output()
+        .ok();
+    let _ = std::fs::remove_file(&b64_file);
+    let _ = std::fs::remove_file(&tmp);
+    let txt = out
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    if txt.is_empty() { None } else { Some(txt) }
+}
+
+#[cfg(not(windows))]
+fn ocr_base64_image_windows(_b64: &str) -> Option<String> {
+    None
+}
+
+/// Convert OpenAI-style multimodal messages (`content: [{type:"text"}, {type:"image_url"}]`)
+/// into Ollama's native `{role, content: String, images?: [base64]}` format, also running
+/// local Windows OCR on attached images so text-only local models can read image text cleanly.
+fn convert_messages_for_ollama(msgs: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut out = Vec::with_capacity(msgs.len());
+    for m in msgs {
+        let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user");
+        match m.get("content") {
+            Some(serde_json::Value::Array(parts)) => {
+                let mut text_parts: Vec<String> = Vec::new();
+                let mut images_b64: Vec<String> = Vec::new();
+                for p in parts {
+                    if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                        if !t.trim().is_empty() {
+                            text_parts.push(t.to_string());
+                        }
+                    } else if let Some(url) = p
+                        .pointer("/image_url/url")
+                        .or_else(|| p.get("image_url"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if let Some(b64) = extract_data_url_b64(url) {
+                            if let Some(ocr) = ocr_base64_image_windows(&b64) {
+                                text_parts.push(format!(
+                                    "[Text extracted from attached image via local OCR]\n{}",
+                                    ocr.chars().take(4000).collect::<String>()
+                                ));
+                            }
+                            images_b64.push(b64);
+                        }
+                    }
+                }
+                let mut obj = json!({
+                    "role": role,
+                    "content": text_parts.join("\n\n"),
+                });
+                if !images_b64.is_empty() {
+                    obj["images"] = json!(images_b64);
+                }
+                out.push(obj);
+            }
+            _ => out.push(m.clone()),
+        }
+    }
+    out
+}
 
 /// Extract either the compact or standard policy section from `prompts/answer-policy.md`.
 pub(crate) fn extract_policy_section(doc: &str, compact: bool) -> String {
@@ -2854,7 +3051,8 @@ pub(crate) fn ollama_chat_json_mode_opts(
     let url = format!("http://127.0.0.1:{}/api/chat", OLLAMA_SRV_PORT);
     let num_ctx = context_size_for_model(name);
     let raw_msgs = messages.as_array().map(|v| v.as_slice()).unwrap_or(&[]);
-    let chat = trim_messages_to_budget(raw_msgs, num_ctx);
+    let trimmed = trim_messages_to_budget(raw_msgs, num_ctx);
+    let chat = convert_messages_for_ollama(&trimmed);
     let (temp, base_predict) = sampling_for_model(name, temp);
     let predict = if deep_think {
         deep_think_predict_for_tier(detected_hardware_tier()).max(base_predict.min(1536))
@@ -3051,9 +3249,15 @@ fn sidecar_chat(
     if let Some(msgs) = messages.as_array() {
         for m in msgs {
             let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user");
-            let content = m.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            if content.is_empty() { continue; }
-            chat.push(json!({"role": role, "content": content}));
+            match m.get("content") {
+                Some(serde_json::Value::String(s)) if !s.is_empty() => {
+                    chat.push(json!({"role": role, "content": s}));
+                }
+                Some(serde_json::Value::Array(parts)) if !parts.is_empty() => {
+                    chat.push(json!({"role": role, "content": parts}));
+                }
+                _ => {}
+            }
         }
     }
 
@@ -3312,7 +3516,7 @@ impl StreamFilter {
             return String::new();
         }
         let ready: String = self.pending_clean.drain(..cut).collect();
-        mathfix::normalize(&ready)
+        strip_markdown_prose(&mathfix::normalize(&ready))
     }
 
     /// Whatever is left when the answer ends.
@@ -3332,7 +3536,7 @@ impl StreamFilter {
         if rest.is_empty() {
             return String::new();
         }
-        mathfix::normalize(rest)
+        strip_markdown_prose(&mathfix::normalize(rest))
     }
 }
 
@@ -3403,7 +3607,8 @@ fn ollama_chat_stream_named_opts(
     let url = format!("http://127.0.0.1:{}/api/chat", OLLAMA_SRV_PORT);
     let num_ctx = context_size_for_model(name);
     let raw_msgs = messages.as_array().map(|v| v.as_slice()).unwrap_or(&[]);
-    let chat = trim_messages_to_budget(raw_msgs, num_ctx);
+    let trimmed = trim_messages_to_budget(raw_msgs, num_ctx);
+    let chat = convert_messages_for_ollama(&trimmed);
     let (temp, base_predict) = sampling_for_model(name, temp);
     let predict = if deep_think {
         deep_think_predict_for_tier(detected_hardware_tier()).max(base_predict.min(1536))
@@ -3617,12 +3822,23 @@ fn chat_sse(
         if offline_only && wants_search {
             let _ = sse_chunk(
                 stream,
-                "> *Offline mode is active (zero-egress gate): web search was blocked; answering locally.*\n\n",
+                "Note: Offline mode is active (zero-egress gate): web search was blocked; answering locally.\n\n",
             );
         }
         if deep_think && hw_tier == 0 {
             let _ = sse_chunk(stream, TIER0_DEEP_THINK_DISCLOSURE);
         }
+        // If offline and the user attached an image, try the local Qwen3.5 vision sidecar first.
+        if openai_compat::messages_have_image_url(&messages) {
+            if let Some(vision_text) = sidecar_chat(&messages, &model, temperature, &live) {
+                let delta = filter.push(&vision_text);
+                if !delta.is_empty() {
+                    let _ = sse_chunk(stream, &delta);
+                }
+                answered = true;
+            }
+        }
+        if !answered {
         warmup_once(&model);
         log_debug("chat_sse: streaming from the local model");
         let mut emitted_local = false;
@@ -3678,6 +3894,7 @@ fn chat_sse(
                     answered = true;
                 }
             }
+        }
         }
     }
 
@@ -4583,9 +4800,7 @@ fn handle_request(
                     match online_chat_timed_opts(&with_persona, max_toks, timeout, deep_think, offline_only) {
                         Ok(t) => {
                             used_online = true;
-                            // The same maths formatter the local answers go
-                            // through, so online and offline look identical.
-                            text = mathfix::normalize(&t);
+                            text = strip_markdown_prose(&mathfix::normalize(&t));
                             log_debug("chat: the online brain responded");
                         }
                         Err(e) => {
@@ -4601,23 +4816,38 @@ fn handle_request(
                     let hw_tier = detected_hardware_tier();
                     let msgs = with_persona_and_context_opts(&messages, &model, &live, hw_tier == 0, deep_think);
                     let primary_name = ollama_model_for(&model);
-                    let answered = match ollama_chat_json_mode_opts(primary_name, &msgs, temperature, false, 420, deep_think) {
-                        Some(t) => {
-                            log_debug("chat: ollama responded");
-                            text = mathfix::normalize(&t);
+                    let answered = if openai_compat::messages_have_image_url(&messages) {
+                        if let Some(vt) = sidecar_chat(&messages, &model, temperature, &live) {
+                            log_debug("chat: local vision sidecar responded");
+                            text = strip_markdown_prose(&mathfix::normalize(&vt));
                             true
+                        } else {
+                            false
                         }
-                        None => {
-                            let mut done = false;
-                            if let Some(alt) = ollama_model_alternate(&model) {
-                                log_debug(&format!("chat: trying {alt} instead"));
-                                if let Some(t) = ollama_chat_json_mode_opts(alt, &msgs, temperature, false, 420, deep_think) {
-                                    log_debug("chat: the other model responded");
-                                    text = mathfix::normalize(&t);
-                                    done = true;
-                                }
+                    } else {
+                        false
+                    };
+                    let answered = if answered {
+                        true
+                    } else {
+                        match ollama_chat_json_mode_opts(primary_name, &msgs, temperature, false, 420, deep_think) {
+                            Some(t) => {
+                                log_debug("chat: ollama responded");
+                                text = strip_markdown_prose(&mathfix::normalize(&t));
+                                true
                             }
-                            done
+                            None => {
+                                let mut done = false;
+                                if let Some(alt) = ollama_model_alternate(&model) {
+                                    log_debug(&format!("chat: trying {alt} instead"));
+                                    if let Some(t) = ollama_chat_json_mode_opts(alt, &msgs, temperature, false, 420, deep_think) {
+                                        log_debug("chat: the other model responded");
+                                        text = strip_markdown_prose(&mathfix::normalize(&t));
+                                        done = true;
+                                    }
+                                }
+                                done
+                            }
                         }
                     };
                     if !answered {
@@ -4625,7 +4855,7 @@ fn handle_request(
                         match sidecar_chat(&messages, &model, temperature, &live) {
                             Some(t) => {
                                 log_debug("chat: sidecar responded");
-                                text = mathfix::normalize(&t);
+                                text = strip_markdown_prose(&mathfix::normalize(&t));
                             }
                             None => {
                                 log_debug("chat: no local model answered");
@@ -4635,7 +4865,7 @@ fn handle_request(
                     }
                     let mut prefix = String::new();
                     if offline_only && wants_search {
-                        prefix.push_str("> *Offline mode is active (zero-egress gate): web search was blocked; answering locally.*\n\n");
+                        prefix.push_str("Note: Offline mode is active (zero-egress gate): web search was blocked; answering locally.\n\n");
                     }
                     if deep_think && hw_tier == 0 {
                         prefix.push_str(TIER0_DEEP_THINK_DISCLOSURE);

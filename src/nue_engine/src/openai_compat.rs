@@ -386,6 +386,9 @@ pub fn handle_openai_passthrough(
     });
 
     let mut clean = crate::strip_thinking(&reply);
+    if !wants_json {
+        clean = crate::strip_markdown_prose(&clean);
+    }
     if deep_think && !wants_json && crate::detected_hardware_tier() == 0 {
         clean = format!("{}{clean}", crate::TIER0_DEEP_THINK_DISCLOSURE);
     }

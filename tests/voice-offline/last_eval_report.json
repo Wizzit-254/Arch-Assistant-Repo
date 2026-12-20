@@ -1,7 +1,7 @@
 {
-  "timestamp_utc": "2026-12-20T09:35:10.322339+00:00",
+  "timestamp_utc": "2026-12-20T14:03:20.035071+00:00",
   "ok": true,
-  "elapsed_s": 73.47,
+  "elapsed_s": 95.64,
   "sections": {
     "kokoro_10_voices": {
       "ok": true,
@@ -15,8 +15,8 @@
           "accent": "American English",
           "sample_rate": 24000,
           "duration_s": 3.392,
-          "latency_ms": 3695.8,
-          "rtf": 1.09,
+          "latency_ms": 6221.5,
+          "rtf": 1.834,
           "rms": 0.1153,
           "peak": 0.85,
           "ok": true
@@ -28,8 +28,8 @@
           "accent": "American English",
           "sample_rate": 24000,
           "duration_s": 3.584,
-          "latency_ms": 4110.8,
-          "rtf": 1.147,
+          "latency_ms": 7080.9,
+          "rtf": 1.976,
           "rms": 0.1306,
           "peak": 0.85,
           "ok": true
@@ -41,8 +41,8 @@
           "accent": "American English",
           "sample_rate": 24000,
           "duration_s": 5.077,
-          "latency_ms": 5973.7,
-          "rtf": 1.177,
+          "latency_ms": 8807.3,
+          "rtf": 1.735,
           "rms": 0.1058,
           "peak": 0.85,
           "ok": true
@@ -54,8 +54,8 @@
           "accent": "British English",
           "sample_rate": 24000,
           "duration_s": 3.243,
-          "latency_ms": 4296.9,
-          "rtf": 1.325,
+          "latency_ms": 6320.3,
+          "rtf": 1.949,
           "rms": 0.1311,
           "peak": 0.85,
           "ok": true
@@ -67,8 +67,8 @@
           "accent": "American English",
           "sample_rate": 24000,
           "duration_s": 3.413,
-          "latency_ms": 4487.5,
-          "rtf": 1.315,
+          "latency_ms": 5841.7,
+          "rtf": 1.711,
           "rms": 0.1036,
           "peak": 0.85,
           "ok": true
@@ -80,8 +80,8 @@
           "accent": "American English",
           "sample_rate": 24000,
           "duration_s": 3.968,
-          "latency_ms": 4700.9,
-          "rtf": 1.185,
+          "latency_ms": 7232.8,
+          "rtf": 1.823,
           "rms": 0.0793,
           "peak": 0.85,
           "ok": true
@@ -93,8 +93,8 @@
           "accent": "American English",
           "sample_rate": 24000,
           "duration_s": 3.477,
-          "latency_ms": 4290.1,
-          "rtf": 1.234,
+          "latency_ms": 4525.1,
+          "rtf": 1.301,
           "rms": 0.1113,
           "peak": 0.85,
           "ok": true
@@ -106,8 +106,8 @@
           "accent": "American English",
           "sample_rate": 24000,
           "duration_s": 3.221,
-          "latency_ms": 3734.3,
-          "rtf": 1.159,
+          "latency_ms": 4005.8,
+          "rtf": 1.244,
           "rms": 0.1131,
           "peak": 0.85,
           "ok": true
@@ -119,8 +119,8 @@
           "accent": "British English",
           "sample_rate": 24000,
           "duration_s": 4.053,
-          "latency_ms": 4626.4,
-          "rtf": 1.141,
+          "latency_ms": 5256.9,
+          "rtf": 1.297,
           "rms": 0.1547,
           "peak": 0.85,
           "ok": true
@@ -132,8 +132,8 @@
           "accent": "British English",
           "sample_rate": 24000,
           "duration_s": 4.075,
-          "latency_ms": 4312.0,
-          "rtf": 1.058,
+          "latency_ms": 5196.5,
+          "rtf": 1.275,
           "rms": 0.0781,
           "peak": 0.85,
           "ok": true
@@ -148,51 +148,51 @@
           "mean_wer": 0.037,
           "mean_cer": 0.0155,
           "wer_gate": 0.12,
-          "latency_p50_ms": 312.1,
-          "latency_p95_ms": 693.2,
-          "mean_rtf": 0.152,
+          "latency_p50_ms": 414.7,
+          "latency_p95_ms": 793.7,
+          "mean_rtf": 0.189,
           "samples": [
             {
               "ref": "Open Chrome and switch to my notes.",
               "hyp": "Open Chrome and switch to my notes.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 783.0
+              "latency_ms": 881.2
             },
             {
               "ref": "Turn the volume down and pause the music.",
               "hyp": "Turn the volume down and pause the music.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 266.8
+              "latency_ms": 353.0
             },
             {
               "ref": "Read my screen and explain the error message clearly.",
               "hyp": "Read my screen and explain the error message clearly.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 300.1
+              "latency_ms": 388.3
             },
             {
               "ref": "The quick brown fox jumps over the lazy dog.",
               "hyp": "The Quick Brown Fox. 6. Jumps over the lazy dog. 7.",
               "wer": 0.2222,
               "cer": 0.093,
-              "latency_ms": 423.5
+              "latency_ms": 531.0
             },
             {
               "ref": "Please remind me to review the budget tomorrow morning.",
               "hyp": "Please remind me to review the budget tomorrow morning.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 324.1
+              "latency_ms": 441.2
             },
             {
               "ref": "Answer this question without submitting the form.",
               "hyp": "Answer this question without submitting the form.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 230.2
+              "latency_ms": 342.4
             }
           ]
         },
@@ -201,51 +201,51 @@
           "mean_wer": 0.0,
           "mean_cer": 0.0,
           "wer_gate": 0.2,
-          "latency_p50_ms": 264.5,
-          "latency_p95_ms": 318.5,
-          "mean_rtf": 0.096,
+          "latency_p50_ms": 378.2,
+          "latency_p95_ms": 467.1,
+          "mean_rtf": 0.137,
           "samples": [
             {
               "ref": "Open Chrome and switch to my notes.",
               "hyp": "Open Chrome and switch to my notes.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 205.5
+              "latency_ms": 281.7
             },
             {
               "ref": "Turn the volume down and pause the music.",
               "hyp": "Turn the volume down and pause the music.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 255.5
+              "latency_ms": 357.4
             },
             {
               "ref": "Read my screen and explain the error message clearly.",
               "hyp": "Read my screen and explain the error message clearly.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 273.4
+              "latency_ms": 399.0
             },
             {
               "ref": "The quick brown fox jumps over the lazy dog.",
               "hyp": "The quick brown fox jumps over the lazy dog.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 320.4
+              "latency_ms": 475.2
             },
             {
               "ref": "Please remind me to review the budget tomorrow morning.",
               "hyp": "Please remind me to review the budget tomorrow morning.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 312.8
+              "latency_ms": 442.8
             },
             {
               "ref": "Answer this question without submitting the form.",
               "hyp": "Answer this question without submitting the form.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 236.5
+              "latency_ms": 326.9
             }
           ]
         },
@@ -254,51 +254,51 @@
           "mean_wer": 0.0,
           "mean_cer": 0.0,
           "wer_gate": 0.3,
-          "latency_p50_ms": 276.2,
-          "latency_p95_ms": 338.0,
-          "mean_rtf": 0.101,
+          "latency_p50_ms": 355.5,
+          "latency_p95_ms": 459.9,
+          "mean_rtf": 0.135,
           "samples": [
             {
               "ref": "Open Chrome and switch to my notes.",
               "hyp": "Open Chrome and switch to my notes.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 209.9
+              "latency_ms": 278.9
             },
             {
               "ref": "Turn the volume down and pause the music.",
               "hyp": "Turn the volume down and pause the music.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 267.1
+              "latency_ms": 351.7
             },
             {
               "ref": "Read my screen and explain the error message clearly.",
               "hyp": "Read my screen and explain the error message clearly.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 285.4
+              "latency_ms": 356.7
             },
             {
               "ref": "The quick brown fox jumps over the lazy dog.",
               "hyp": "The quick brown fox jumps over the lazy dog.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 331.3
+              "latency_ms": 449.6
             },
             {
               "ref": "Please remind me to review the budget tomorrow morning.",
               "hyp": "Please remind me. To review the budget tomorrow morning.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 340.2
+              "latency_ms": 463.4
             },
             {
               "ref": "Answer this question without submitting the form.",
               "hyp": "Answer this question without submitting the form.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 247.1
+              "latency_ms": 354.3
             }
           ]
         },
@@ -307,51 +307,51 @@
           "mean_wer": 0.0185,
           "mean_cer": 0.0062,
           "wer_gate": 0.45,
-          "latency_p50_ms": 266.7,
-          "latency_p95_ms": 331.8,
-          "mean_rtf": 0.098,
+          "latency_p50_ms": 375.9,
+          "latency_p95_ms": 510.9,
+          "mean_rtf": 0.144,
           "samples": [
             {
               "ref": "Open Chrome and switch to my notes.",
               "hyp": "Open Chrome and switch to my notes.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 212.0
+              "latency_ms": 294.7
             },
             {
               "ref": "Turn the volume down and pause the music.",
               "hyp": "Turn the volume down and pause the music.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 257.6
+              "latency_ms": 372.1
             },
             {
               "ref": "Read my screen and explain the error message clearly.",
               "hyp": "Read my screen and explain the error message clearly.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 275.8
+              "latency_ms": 379.8
             },
             {
               "ref": "The quick brown fox jumps over the lazy dog.",
-              "hyp": "The quick brown fox. Jumps over the lazy dog",
+              "hyp": "The quick brown fox. Jumps over the lazy dog.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 335.7
+              "latency_ms": 515.7
             },
             {
               "ref": "Please remind me to review the budget tomorrow morning.",
               "hyp": "Please remind us to review the budget tomorrow morning.",
               "wer": 0.1111,
               "cer": 0.037,
-              "latency_ms": 320.3
+              "latency_ms": 496.6
             },
             {
               "ref": "Answer this question without submitting the form.",
               "hyp": "Answer this question without submitting the form.",
               "wer": 0.0,
               "cer": 0.0,
-              "latency_ms": 233.4
+              "latency_ms": 356.4
             }
           ]
         }

@@ -24,9 +24,9 @@ from .config import (
     get_data_dir,
     resolve_runtime_paths,
 )
-from .desktop_agent import DesktopAgent, FastPathRouter, Tier3Gate
+from .desktop_agent import DesktopAgent, FastPathRouter, Tier3Gate, strip_markdown_asterisks
 from .platform_windows import ActionResult, PlatformAdapter, ScreenCaptureResult, WindowInfo, is_window_blocked
-from .stt_moonshine import MoonshineSTTEngine
+from .stt_moonshine import MoonshineSTTEngine, clean_stutters_and_punctuate
 from .tts_kokoro import KOKORO_SAMPLE_RATE, KOKORO_VOICES, KokoroTTSEngine
 
 
@@ -154,24 +154,41 @@ def run_self_test() -> int:
             finally:
                 stt.close()
 
-            # Command router + strict Dictate-vs-Command separation
+            # Command router + compound chains + strict Dictate-vs-Command separation
             router = FastPathRouter()
-            r_open = router.route("open Chrome")
+            r_open = router.route("Can you open up Spotify please?")
+            r_chain = router.route_chain("Okay can you open my notepad and type is this the best AI of all time okay")
             mock_plat = _SelfTestMockPlatform()
             agent = DesktopAgent(settings_store=store, db=db, platform=mock_plat)
             dict_resp = agent.handle_utterance("open Chrome", dictate_mode=True, persist_chat=False)
+            stutter_clean = clean_stutters_and_punctuate("uh can you can you open open up? Or spotify", is_final=True)
+            plain_out = strip_markdown_asterisks("### Result\nUse **plain** English and *no* asterisks.")
             sep_ok = (
                 r_open is not None
                 and r_open.intent == "open_app"
+                and r_open.args.get("query", "").lower() == "spotify"
+                and len(r_chain) == 2
+                and r_chain[0].intent == "open_app"
+                and r_chain[1].intent == "dictate"
                 and dict_resp.intent == "dictate_pure"
                 and not dict_resp.command_executed
                 and mock_plat.launched_apps == []
                 and mock_plat.dictated_texts == ["open Chrome"]
+                and stutter_clean.endswith("?")
+                and "uh" not in stutter_clean.lower()
+                and "**" not in plain_out
+                and "*" not in plain_out
             )
             _record(
                 "router_and_dictate_separation",
                 sep_ok,
-                {"routed_intent": r_open.intent if r_open else None, "dictate_launched_apps": mock_plat.launched_apps},
+                {
+                    "routed_intent": r_open.intent if r_open else None,
+                    "chain_intents": [c.intent for c in r_chain],
+                    "stutter_cleaned": stutter_clean,
+                    "plain_english_ok": ("*" not in plain_out),
+                    "dictate_launched_apps": mock_plat.launched_apps,
+                },
             )
 
             # Privacy blocklist + Tier-3 >=3s confirmation gate
