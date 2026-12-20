@@ -16,6 +16,7 @@ mod optimize;
 mod spotify;
 mod openai_compat;
 mod whatsapp;
+mod workspace;
 
 use serde_json::json;
 use std::collections::HashMap;
@@ -4236,6 +4237,92 @@ fn handle_request(
                 "application/json".to_string(),
                 serde_json::to_vec(&json!({"ok": ok, "confirm_id": confirm_id, "approved": approved})).unwrap(),
             )
+        }
+        ("GET", "/api/agent/tasks") => {
+            let r = cowork::list_agent_tasks_json();
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("POST", "/api/agent/task/control") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let task_id = payload.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+            let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let message = payload.get("message").and_then(|v| v.as_str());
+            let r = cowork::control_agent_task(task_id, action, message);
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("POST", "/api/agent/plan/comment") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let task_id = payload.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+            let step_id = payload.get("step_id").and_then(|v| v.as_str());
+            let comment = payload.get("comment").and_then(|v| v.as_str()).unwrap_or("");
+            let r = cowork::add_plan_comment(task_id, step_id, comment);
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("GET", "/api/agent/approvals") => {
+            let r = cowork::list_pending_approvals_json();
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("GET", "/api/workspace/pins") => {
+            let r = workspace::get_pins_json();
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("POST", "/api/workspace/pins") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let r = workspace::update_pins_from_payload(&payload);
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("DELETE", "/api/workspace/pins") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let r = workspace::delete_pins_from_payload(&payload);
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("POST", "/api/workspace/index") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let r = workspace::handle_index_request(&payload);
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("GET", "/api/workspace/map") => {
+            let query = raw_path.split_once('?').map(|(_, q)| q).unwrap_or("");
+            let mut root_param: Option<String> = None;
+            let mut max_files: usize = 150;
+            for pair in query.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    if k == "root" && !v.is_empty() {
+                        root_param = Some(percent_decode(v));
+                    } else if k == "max_files" {
+                        if let Ok(n) = v.parse::<usize>() {
+                            max_files = n;
+                        }
+                    }
+                }
+            }
+            let r = workspace::handle_map_request(root_param.as_deref(), max_files);
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("POST", "/api/workspace/search") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let r = workspace::handle_search_request(&payload);
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("POST", "/api/workspace/diff") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let r = workspace::handle_edit_request(&payload, true);
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("POST", "/api/workspace/apply") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let r = workspace::handle_edit_request(&payload, false);
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("POST", "/api/workspace/revert") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let r = workspace::handle_revert_request(&payload);
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
+        }
+        ("POST", "/api/workspace/exec") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let r = workspace::handle_exec_request(&payload);
+            (200, "application/json".to_string(), serde_json::to_vec(&r).unwrap())
         }
         ("GET", "/api/reminders/due") => {
             let due = cowork::due_reminders_json();

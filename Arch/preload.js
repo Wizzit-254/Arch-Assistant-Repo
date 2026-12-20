@@ -4,6 +4,7 @@
 //   window.electronAPI.introSeen()  -> marks the first-run intro as seen
 //   window.electronAPI.getToken()   -> fetches per-launch loopback API token without exposing it in URLs
 //   window.electronAPI.pickFolder() -> opens native folder picker for Nue Cowork workspace
+//   window.electronAPI.pickFile()   -> opens native file picker to pin a file into workspace
 const { contextBridge, ipcRenderer } = require("electron");
 
 function isWebUrl(u) {
@@ -24,5 +25,6 @@ try {
       }
     },
     pickFolder: () => ipcRenderer.invoke("pick-folder"),
+    pickFile: () => ipcRenderer.invoke("pick-file"),
   });
 } catch (e) { /* renderer without bridge: degrades silently */ }

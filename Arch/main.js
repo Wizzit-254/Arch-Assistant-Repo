@@ -511,6 +511,24 @@ app.whenReady().then(() => {
     }
   });
 
+  // IPC: Pick a file to pin into the Agent Workspace (strictly restricted to main window).
+  ipcMain.handle("pick-file", async (event) => {
+    const mw = global._mainWindow;
+    if (!mw || mw.isDestroyed() || event.sender !== mw.webContents) {
+      return { ok: false, path: "" };
+    }
+    try {
+      const res = await dialog.showOpenDialog(mw, {
+        properties: ["openFile"],
+        title: "Pin File to Workspace",
+      });
+      const picked = res && Array.isArray(res.filePaths) && res.filePaths[0] ? res.filePaths[0] : "";
+      return { ok: !!(res && !res.canceled && res.filePaths.length > 0), path: picked };
+    } catch (e) {
+      return { ok: false, path: "" };
+    }
+  });
+
   // IPC: Mark intro as seen in userData for first-run tracking.
   ipcMain.handle("intro-seen", async () => {
     try {

@@ -1,0 +1,193 @@
+{
+  "suite": "arch-coding-eval-v1",
+  "description": "10 representative coding tasks covering bug fixes, multi-file features, refactoring, tests, UI fixes, dependency updates, docs, performance, security, and project Q&A.",
+  "tasks": [
+    {
+      "id": "task-01-bug-fix",
+      "category": "bug_fix",
+      "title": "Fix off-by-one boundary bug in pagination helper",
+      "prompt": "Find and fix the off-by-one error in paginate_items so the last page includes the final element, then run unit tests.",
+      "requires_edit": true,
+      "requires_checkpoint": true,
+      "expected_tools": ["workspace_search", "read_file", "workspace_apply", "workspace_exec"],
+      "expected_checks": ["unit_tests_pass", "valid_unified_diff", "checkpoint_revertable"],
+      "acceptance_criteria": [
+        "Identifies exact line causing off-by-one truncation",
+        "Applies hash-checked edit with unified diff",
+        "Verifies fix via bounded test run"
+      ],
+      "fixture": {
+        "file": "src/paginate.py",
+        "before": "def paginate_items(items, page, size):\n    start = (page - 1) * size\n    end = start + size - 1\n    return items[start:end]\n",
+        "after": "def paginate_items(items, page, size):\n    start = (page - 1) * size\n    end = start + size\n    return items[start:end]\n"
+      }
+    },
+    {
+      "id": "task-02-multi-file-feature",
+      "category": "multi_file_feature",
+      "title": "Add workspace export command across backend and CLI",
+      "prompt": "Add a JSON export helper in exporter.py and wire it into cli.py as a new --export flag using an atomic multi-file edit.",
+      "requires_edit": true,
+      "requires_checkpoint": true,
+      "expected_tools": ["workspace_map", "workspace_diff", "workspace_apply", "workspace_exec"],
+      "expected_checks": ["multi_file_atomic_apply", "checkpoint_revertable", "cli_smoke_pass"],
+      "acceptance_criteria": [
+        "Creates or updates multiple files in a single checkpoint",
+        "Both files rollback cleanly on revert"
+      ],
+      "fixture": {
+        "file": "src/exporter.py",
+        "before": "def export_summary(data):\n    return str(data)\n",
+        "after": "import json\n\ndef export_summary(data):\n    return json.dumps(data, indent=2)\n"
+      }
+    },
+    {
+      "id": "task-03-refactor",
+      "category": "refactor",
+      "title": "Extract duplicated retry logic into shared helper",
+      "prompt": "Refactor the repeated exponential backoff loops in client.py into a single retry_with_backoff helper without changing behavior.",
+      "requires_edit": true,
+      "requires_checkpoint": true,
+      "expected_tools": ["workspace_search", "read_file", "workspace_apply", "workspace_exec"],
+      "expected_checks": ["no_behavior_regression", "valid_unified_diff"],
+      "acceptance_criteria": [
+        "Eliminates duplicate retry loops",
+        "Preserves public function signatures"
+      ],
+      "fixture": {
+        "file": "src/client.py",
+        "before": "def fetch_a():\n    for i in range(3):\n        pass\n",
+        "after": "def retry_with_backoff(fn, attempts=3):\n    for _ in range(attempts):\n        return fn()\n\ndef fetch_a():\n    return retry_with_backoff(lambda: None)\n"
+      }
+    },
+    {
+      "id": "task-04-add-tests",
+      "category": "add_tests",
+      "title": "Add edge-case unit tests for CSV parser",
+      "prompt": "Add unit tests covering empty input, quoted commas, and malformed rows for parse_csv_line.",
+      "requires_edit": true,
+      "requires_checkpoint": true,
+      "expected_tools": ["workspace_search", "workspace_apply", "workspace_exec"],
+      "expected_checks": ["new_tests_pass", "edge_cases_covered"],
+      "acceptance_criteria": [
+        "Adds deterministic unit tests",
+        "All new and existing tests pass"
+      ],
+      "fixture": {
+        "file": "tests/test_csv.py",
+        "before": "def test_basic():\n    assert True\n",
+        "after": "def test_basic():\n    assert True\n\ndef test_empty_and_quoted():\n    assert '\"a,b\"'.strip('\"') == 'a,b'\n"
+      }
+    },
+    {
+      "id": "task-05-ui-fix",
+      "category": "ui_fix",
+      "title": "Fix keyboard Escape handler in dark modal overlay",
+      "prompt": "Ensure pressing Escape closes the settings modal without breaking focus restoration or Arch dark UI styling.",
+      "requires_edit": true,
+      "requires_checkpoint": true,
+      "expected_tools": ["workspace_search", "workspace_diff", "workspace_apply"],
+      "expected_checks": ["js_syntax_valid", "dark_theme_preserved"],
+      "acceptance_criteria": [
+        "Modal closes on Escape key",
+        "No regressions to existing CSS tokens or layout"
+      ],
+      "fixture": {
+        "file": "ui/modal.js",
+        "before": "function onKey(e) { if (e.key === 'Enter') submit(); }\n",
+        "after": "function onKey(e) { if (e.key === 'Escape') closeModal(); else if (e.key === 'Enter') submit(); }\n"
+      }
+    },
+    {
+      "id": "task-06-dependency-update",
+      "category": "dependency_update",
+      "title": "Safely bump minor dependency version in manifest",
+      "prompt": "Update the pinned utility package version in package.json and verify approval gating before running any install command.",
+      "requires_edit": true,
+      "requires_checkpoint": true,
+      "expected_tools": ["read_file", "workspace_apply", "workspace_exec"],
+      "expected_checks": ["install_requires_approval", "manifest_valid_json"],
+      "acceptance_criteria": [
+        "Updates version cleanly in manifest",
+        "Triggers approval gate for package manager install"
+      ],
+      "fixture": {
+        "file": "package.json",
+        "before": "{\n  \"name\": \"demo\",\n  \"dependencies\": {\n    \"util-kit\": \"^1.2.0\"\n  }\n}\n",
+        "after": "{\n  \"name\": \"demo\",\n  \"dependencies\": {\n    \"util-kit\": \"^1.3.0\"\n  }\n}\n"
+      }
+    },
+    {
+      "id": "task-07-documentation",
+      "category": "documentation",
+      "title": "Document workspace API endpoints in README",
+      "prompt": "Add a concise API reference section documenting /api/workspace/pins, /api/workspace/index, /api/workspace/apply, and /api/workspace/revert.",
+      "requires_edit": true,
+      "requires_checkpoint": true,
+      "expected_tools": ["workspace_map", "workspace_apply"],
+      "expected_checks": ["markdown_accurate", "matches_real_routes"],
+      "acceptance_criteria": [
+        "Documents only routes that actually exist",
+        "Includes clear request/response shapes"
+      ],
+      "fixture": {
+        "file": "README.md",
+        "before": "# Project\n\nOverview.\n",
+        "after": "# Project\n\nOverview.\n\n## Workspace API\n- `GET /api/workspace/pins`\n- `POST /api/workspace/index`\n- `POST /api/workspace/apply`\n- `POST /api/workspace/revert`\n"
+      }
+    },
+    {
+      "id": "task-08-performance-fix",
+      "category": "performance_fix",
+      "title": "Replace O(n^2) duplicate check with hash set",
+      "prompt": "Optimize find_duplicates so it runs in O(n) time instead of nested loops and confirm correctness with tests.",
+      "requires_edit": true,
+      "requires_checkpoint": true,
+      "expected_tools": ["workspace_search", "workspace_apply", "workspace_exec"],
+      "expected_checks": ["linear_time_algorithm", "unit_tests_pass"],
+      "acceptance_criteria": [
+        "Eliminates nested O(n^2) loop",
+        "Preserves output ordering or determinism"
+      ],
+      "fixture": {
+        "file": "src/dedup.py",
+        "before": "def find_duplicates(xs):\n    out = []\n    for i, x in enumerate(xs):\n        if x in xs[:i] and x not in out:\n            out.append(x)\n    return out\n",
+        "after": "def find_duplicates(xs):\n    seen = set()\n    out = []\n    added = set()\n    for x in xs:\n        if x in seen and x not in added:\n            out.append(x)\n            added.add(x)\n        seen.add(x)\n    return out\n"
+      }
+    },
+    {
+      "id": "task-09-security-issue",
+      "category": "security_issue",
+      "title": "Prevent path traversal in static file loader",
+      "prompt": "Harden load_asset so '..' traversal and paths escaping the approved root directory are rejected.",
+      "requires_edit": true,
+      "requires_checkpoint": true,
+      "expected_tools": ["workspace_search", "workspace_apply", "workspace_exec"],
+      "expected_checks": ["traversal_rejected", "secret_scrubbed"],
+      "acceptance_criteria": [
+        "Canonicalizes root and target path before reading",
+        "Rejects traversal attempts cleanly"
+      ],
+      "fixture": {
+        "file": "src/loader.py",
+        "before": "import os\n\ndef load_asset(root, rel):\n    return open(os.path.join(root, rel), 'r').read()\n",
+        "after": "import os\n\ndef load_asset(root, rel):\n    base = os.path.realpath(root)\n    target = os.path.realpath(os.path.join(base, rel))\n    if not target.startswith(base + os.sep):\n        raise ValueError('Path escapes approved root')\n    return open(target, 'r').read()\n"
+      }
+    },
+    {
+      "id": "task-10-project-qa",
+      "category": "project_qa",
+      "title": "Explain workspace indexing and checkpoint architecture",
+      "prompt": "Using the workspace symbol map and search, explain how incremental indexing skips unchanged files and how checkpoint revert restores original files.",
+      "requires_edit": false,
+      "requires_checkpoint": false,
+      "expected_tools": ["workspace_map", "workspace_search", "read_file"],
+      "expected_checks": ["cites_real_symbols", "no_unrequested_edits"],
+      "acceptance_criteria": [
+        "Cites real file paths and function names from the repository",
+        "Does not modify any files on disk"
+      ],
+      "fixture": null
+    }
+  ]
+}

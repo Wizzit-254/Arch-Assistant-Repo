@@ -1288,24 +1288,373 @@ pub fn tool_run_command(cmd: &str, cwd: &Path, timeout_secs: u64, allow_risky: b
     })
 }
 
-// ── Pending Confirmation Gate (/api/agent/confirm) ─────────────────────────
+// ── Pending Confirmation Gate & Agent Manager (/api/agent/*) ───────────────
 
+pub const MAX_VERIFICATION_ITERATIONS: u8 = 5;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlanComment {
+    pub id: String,
+    pub author: String,
+    pub text: String,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanItem {
+    pub id: String,
+    pub title: String,
+    pub status: String, // pending | in_progress | completed | skipped | failed
+    #[serde(default)]
+    pub comments: Vec<PlanComment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WalkthroughArtifact {
+    pub summary: String,
+    #[serde(default)]
+    pub changed_files: Vec<String>,
+    #[serde(default)]
+    pub diffs: Vec<Value>,
+    #[serde(default)]
+    pub verification_results: Vec<Value>,
+    pub checkpoint_id: Option<String>,
+    pub completed_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentTask {
+    pub id: String,
+    pub goal: String,
+    pub workspace: String,
+    /// queued | running | waiting_approval | completed | failed | paused | cancelled
+    pub state: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    #[serde(default)]
+    pub plan: Vec<PlanItem>,
+    #[serde(default)]
+    pub redirect_notes: Vec<String>,
+    pub verification_iterations: u8,
+    pub max_verification_iterations: u8,
+    pub walkthrough: Option<WalkthroughArtifact>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingApprovalItem {
+    pub confirm_id: String,
+    pub task_id: Option<String>,
+    pub tool: String,
+    pub summary: String,
+    pub args: Value,
+    pub created_at: u64,
+}
+
+/// Bounded verification loop tracker: enforces max 5 iterations and stops early
+/// when identical failure signatures repeat (convergence stop).
+#[derive(Debug, Clone)]
+pub struct VerificationLoop {
+    pub max_iterations: u8,
+    pub iterations: u8,
+    pub last_failure_sig: String,
+    pub repeated_failures: u8,
+}
+
+impl VerificationLoop {
+    pub fn new(max_iterations: u8) -> Self {
+        Self {
+            max_iterations: max_iterations.clamp(1, MAX_VERIFICATION_ITERATIONS),
+            iterations: 0,
+            last_failure_sig: String::new(),
+            repeated_failures: 0,
+        }
+    }
+
+    /// Record a verification attempt. Returns `Err(reason)` if the loop should stop.
+    pub fn record(&mut self, ok: bool, failure_sig: &str) -> Result<(), String> {
+        self.iterations = self.iterations.saturating_add(1);
+        if ok {
+            self.last_failure_sig.clear();
+            self.repeated_failures = 0;
+            return Ok(());
+        }
+        let norm_sig = failure_sig.trim().to_ascii_lowercase();
+        if !norm_sig.is_empty() && norm_sig == self.last_failure_sig {
+            self.repeated_failures = self.repeated_failures.saturating_add(1);
+        } else {
+            self.last_failure_sig = norm_sig;
+            self.repeated_failures = 1;
+        }
+        if self.repeated_failures >= 2 {
+            return Err("Stopped verification loop: repeated identical failure converged without progress.".into());
+        }
+        if self.iterations >= self.max_iterations {
+            return Err(format!(
+                "Stopped verification loop: reached maximum {} verification iterations.",
+                self.max_iterations
+            ));
+        }
+        Ok(())
+    }
+}
+
+static AGENT_TASKS: OnceLock<Mutex<Vec<AgentTask>>> = OnceLock::new();
 static PENDING_CONFIRMS: OnceLock<Mutex<HashMap<String, mpsc::Sender<bool>>>> = OnceLock::new();
+static PENDING_APPROVAL_META: OnceLock<Mutex<HashMap<String, PendingApprovalItem>>> = OnceLock::new();
+
+fn tasks_store() -> &'static Mutex<Vec<AgentTask>> {
+    AGENT_TASKS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn approval_meta_store() -> &'static Mutex<HashMap<String, PendingApprovalItem>> {
+    PENDING_APPROVAL_META.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn create_agent_task(goal: &str, workspace: &Path) -> AgentTask {
+    let now = now_unix();
+    let task = AgentTask {
+        id: next_id("task"),
+        goal: goal.to_string(),
+        workspace: workspace.to_string_lossy().to_string(),
+        state: "queued".into(),
+        created_at: now,
+        updated_at: now,
+        plan: vec![
+            PlanItem {
+                id: "step_1".into(),
+                title: "Inspect workspace context & locate relevant files".into(),
+                status: "pending".into(),
+                comments: Vec::new(),
+            },
+            PlanItem {
+                id: "step_2".into(),
+                title: "Plan and apply targeted changes".into(),
+                status: "pending".into(),
+                comments: Vec::new(),
+            },
+            PlanItem {
+                id: "step_3".into(),
+                title: "Verify results & summarize walkthrough".into(),
+                status: "pending".into(),
+                comments: Vec::new(),
+            },
+        ],
+        redirect_notes: Vec::new(),
+        verification_iterations: 0,
+        max_verification_iterations: MAX_VERIFICATION_ITERATIONS,
+        walkthrough: None,
+        error: None,
+    };
+    if let Ok(mut g) = tasks_store().lock() {
+        g.insert(0, task.clone());
+        if g.len() > 40 {
+            g.truncate(40);
+        }
+    }
+    task
+}
+
+pub fn update_task_state(task_id: &str, new_state: &str, err: Option<String>) -> Option<AgentTask> {
+    let mut g = tasks_store().lock().ok()?;
+    let task = g.iter_mut().find(|t| t.id == task_id)?;
+    task.state = new_state.into();
+    task.updated_at = now_unix();
+    if err.is_some() {
+        task.error = err;
+    }
+    Some(task.clone())
+}
+
+pub fn update_task_plan_step(task_id: &str, step_id: &str, status: &str, title: Option<&str>) -> Option<AgentTask> {
+    let mut g = tasks_store().lock().ok()?;
+    let task = g.iter_mut().find(|t| t.id == task_id)?;
+    if let Some(item) = task.plan.iter_mut().find(|p| p.id == step_id) {
+        item.status = status.into();
+        if let Some(t) = title {
+            item.title = t.into();
+        }
+    } else if let Some(t) = title {
+        task.plan.push(PlanItem {
+            id: step_id.into(),
+            title: t.into(),
+            status: status.into(),
+            comments: Vec::new(),
+        });
+    }
+    task.updated_at = now_unix();
+    Some(task.clone())
+}
+
+pub fn set_task_walkthrough(task_id: &str, wt: WalkthroughArtifact, verify_iters: u8) -> Option<AgentTask> {
+    let mut g = tasks_store().lock().ok()?;
+    let task = g.iter_mut().find(|t| t.id == task_id)?;
+    task.walkthrough = Some(wt);
+    task.verification_iterations = verify_iters;
+    task.updated_at = now_unix();
+    Some(task.clone())
+}
+
+pub fn get_task_state(task_id: &str) -> Option<String> {
+    let g = tasks_store().lock().ok()?;
+    g.iter().find(|t| t.id == task_id).map(|t| t.state.clone())
+}
+
+pub fn drain_task_redirects(task_id: &str) -> Vec<String> {
+    let Ok(mut g) = tasks_store().lock() else {
+        return Vec::new();
+    };
+    let Some(task) = g.iter_mut().find(|t| t.id == task_id) else {
+        return Vec::new();
+    };
+    if task.redirect_notes.is_empty() {
+        return Vec::new();
+    }
+    std::mem::take(&mut task.redirect_notes)
+}
+
+pub fn list_agent_tasks_json() -> Value {
+    let tasks: Vec<AgentTask> = tasks_store()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    json!({
+        "ok": true,
+        "count": tasks.len(),
+        "tasks": tasks,
+    })
+}
+
+pub fn control_agent_task(task_id: &str, action: &str, message: Option<&str>) -> Value {
+    let tid = task_id.trim();
+    if tid.is_empty() {
+        return json!({"ok": false, "error": "task_id is required."});
+    }
+    let Ok(mut g) = tasks_store().lock() else {
+        return json!({"ok": false, "error": "Task manager lock poisoned."});
+    };
+    let Some(task) = g.iter_mut().find(|t| t.id == tid) else {
+        return json!({"ok": false, "error": format!("Task '{tid}' not found.")});
+    };
+
+    match action.trim().to_ascii_lowercase().as_str() {
+        "pause" => {
+            if matches!(task.state.as_str(), "running" | "queued" | "waiting_approval") {
+                task.state = "paused".into();
+                task.updated_at = now_unix();
+            }
+        }
+        "resume" => {
+            if task.state == "paused" {
+                task.state = "running".into();
+                task.updated_at = now_unix();
+            }
+        }
+        "cancel" | "stop" => {
+            if !matches!(task.state.as_str(), "completed" | "failed" | "cancelled") {
+                task.state = "cancelled".into();
+                task.updated_at = now_unix();
+            }
+        }
+        "redirect" => {
+            let note = message.unwrap_or("").trim();
+            if note.is_empty() {
+                return json!({"ok": false, "error": "redirect requires a non-empty message."});
+            }
+            task.redirect_notes.push(note.to_string());
+            if task.state == "paused" {
+                task.state = "running".into();
+            }
+            task.updated_at = now_unix();
+        }
+        other => {
+            return json!({"ok": false, "error": format!("Unsupported action '{other}'. Use pause, resume, cancel, or redirect.")});
+        }
+    }
+
+    json!({
+        "ok": true,
+        "task": task.clone(),
+    })
+}
+
+pub fn add_plan_comment(task_id: &str, step_id: Option<&str>, comment: &str) -> Value {
+    let tid = task_id.trim();
+    let text = comment.trim();
+    if tid.is_empty() || text.is_empty() {
+        return json!({"ok": false, "error": "task_id and comment are required."});
+    }
+    let Ok(mut g) = tasks_store().lock() else {
+        return json!({"ok": false, "error": "Task manager lock poisoned."});
+    };
+    let Some(task) = g.iter_mut().find(|t| t.id == tid) else {
+        return json!({"ok": false, "error": format!("Task '{tid}' not found.")});
+    };
+
+    let c = PlanComment {
+        id: next_id("cmt"),
+        author: "user".into(),
+        text: text.to_string(),
+        created_at: now_unix(),
+    };
+
+    if let Some(sid) = step_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(item) = task.plan.iter_mut().find(|p| p.id == sid) {
+            item.comments.push(c.clone());
+        } else if let Some(first) = task.plan.first_mut() {
+            first.comments.push(c.clone());
+        }
+    } else if let Some(first) = task.plan.first_mut() {
+        first.comments.push(c.clone());
+    }
+
+    task.redirect_notes.push(format!("Plan comment: {text}"));
+    task.updated_at = now_unix();
+
+    json!({
+        "ok": true,
+        "comment": c,
+        "task": task.clone(),
+    })
+}
+
+pub fn list_pending_approvals_json() -> Value {
+    let items: Vec<PendingApprovalItem> = approval_meta_store()
+        .lock()
+        .map(|g| g.values().cloned().collect())
+        .unwrap_or_default();
+    json!({
+        "ok": true,
+        "count": items.len(),
+        "approvals": items,
+    })
+}
 
 pub fn submit_confirmation(confirm_id: &str, approved: bool) -> bool {
+    let cid = confirm_id.trim();
+    let meta = approval_meta_store()
+        .lock()
+        .ok()
+        .and_then(|mut g| g.remove(cid));
+    if let Some(m) = meta {
+        if let Some(tid) = m.task_id {
+            let _ = update_task_state(&tid, "running", None);
+        }
+    }
     let map = PENDING_CONFIRMS.get_or_init(|| Mutex::new(HashMap::new()));
     let sender = map
         .lock()
         .ok()
-        .and_then(|mut g| g.remove(confirm_id.trim()));
+        .and_then(|mut g| g.remove(cid));
     match sender {
         Some(tx) => tx.send(approved).is_ok(),
         None => false,
     }
 }
 
-fn await_confirmation(
+fn await_confirmation_for_task(
     stream: &mut TcpStream,
+    task_id: Option<&str>,
     tool: &str,
     summary: &str,
     args: &Value,
@@ -1316,8 +1665,27 @@ fn await_confirmation(
     if let Ok(mut g) = map.lock() {
         g.insert(cid.clone(), tx);
     }
+    if let Ok(mut mg) = approval_meta_store().lock() {
+        mg.insert(
+            cid.clone(),
+            PendingApprovalItem {
+                confirm_id: cid.clone(),
+                task_id: task_id.map(String::from),
+                tool: tool.to_string(),
+                summary: summary.to_string(),
+                args: args.clone(),
+                created_at: now_unix(),
+            },
+        );
+    }
+    if let Some(tid) = task_id {
+        if let Some(t) = update_task_state(tid, "waiting_approval", None) {
+            let _ = sse_event(stream, "task_state", &json!(t));
+        }
+    }
     let ev = json!({
         "confirm_id": cid,
+        "task_id": task_id,
         "tool": tool,
         "summary": summary,
         "args": args,
@@ -1327,10 +1695,27 @@ fn await_confirmation(
     if let Ok(mut g) = map.lock() {
         g.remove(&cid);
     }
+    if let Ok(mut mg) = approval_meta_store().lock() {
+        mg.remove(&cid);
+    }
+    if let Some(tid) = task_id {
+        if let Some(t) = update_task_state(tid, "running", None) {
+            let _ = sse_event(stream, "task_state", &json!(t));
+        }
+    }
     match res {
         Ok(approved) => Ok(approved),
         Err(_) => Err("Confirmation timed out after 90s."),
     }
+}
+
+fn await_confirmation(
+    stream: &mut TcpStream,
+    tool: &str,
+    summary: &str,
+    args: &Value,
+) -> Result<bool, &'static str> {
+    await_confirmation_for_task(stream, None, tool, summary, args)
 }
 
 // ── Unified PC Optimization Intent & Reporting ─────────────────────────────
@@ -2121,6 +2506,60 @@ pub fn execute_tool(tool: &str, args: &Value, workspace: &Path, allow_risky: boo
 
     match tool.trim().to_ascii_lowercase().as_str() {
         // ── Files & Workspace ───────────────────────────────────────────
+        "workspace_index" => {
+            let mut p = args.clone();
+            if p.get("root").is_none() {
+                p["root"] = json!(workspace.to_string_lossy());
+            }
+            crate::workspace::handle_index_request(&p)
+        }
+        "workspace_map" => {
+            let root = args
+                .get("root")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .unwrap_or_else(|| workspace.to_string_lossy().to_string());
+            let max_files = args.get("max_files").and_then(|v| v.as_u64()).unwrap_or(120) as usize;
+            crate::workspace::handle_map_request(Some(&root), max_files)
+        }
+        "workspace_search" => {
+            let mut p = args.clone();
+            if p.get("root").is_none() {
+                p["root"] = json!(workspace.to_string_lossy());
+            }
+            crate::workspace::handle_search_request(&p)
+        }
+        "workspace_diff" => {
+            let mut p = args.clone();
+            if p.get("root").is_none() {
+                p["root"] = json!(workspace.to_string_lossy());
+            }
+            crate::workspace::handle_edit_request(&p, true)
+        }
+        "workspace_apply" => {
+            let mut p = args.clone();
+            if p.get("root").is_none() {
+                p["root"] = json!(workspace.to_string_lossy());
+            }
+            crate::workspace::handle_edit_request(&p, false)
+        }
+        "workspace_revert" => {
+            let mut p = args.clone();
+            if p.get("root").is_none() {
+                p["root"] = json!(workspace.to_string_lossy());
+            }
+            crate::workspace::handle_revert_request(&p)
+        }
+        "workspace_exec" => {
+            let mut p = args.clone();
+            if p.get("cwd").is_none() && p.get("root").is_none() {
+                p["cwd"] = json!(workspace.to_string_lossy());
+            }
+            if allow_risky && p.get("approved").is_none() {
+                p["approved"] = json!(true);
+            }
+            crate::workspace::handle_exec_request(&p)
+        }
         "list_dir" | "ls" | "list_files" => {
             let p = path_arg("path");
             let max = args.get("max_entries").and_then(|v| v.as_u64()).unwrap_or(300) as usize;
@@ -3592,9 +4031,56 @@ pub fn run_agent_sse(
     let mut repeat_count = 0u8;
     let mut final_answer = String::new();
 
+    // Register task in Agent Manager and emit initial state & plan
+    let active_task = create_agent_task(&goal, &workspace);
+    let task_id = active_task.id.clone();
+    if let Some(t) = update_task_state(&task_id, "running", None) {
+        let _ = sse_event(stream, "task_state", &json!(t));
+        let _ = sse_event(stream, "plan_update", &json!({"task_id": task_id, "plan": t.plan}));
+    }
+
+    let mut verify_loop = VerificationLoop::new(MAX_VERIFICATION_ITERATIONS);
+    let mut changed_files: Vec<String> = Vec::new();
+    let mut collected_diffs: Vec<Value> = Vec::new();
+    let mut verification_results: Vec<Value> = Vec::new();
+    let mut latest_checkpoint_id: Option<String> = None;
+    let mut was_cancelled = false;
+
     for step in 1..=MAX_AGENT_STEPS {
+        // Check task pause/cancel/redirect controls before each step
+        loop {
+            match get_task_state(&task_id).as_deref() {
+                Some("paused") => {
+                    thread::sleep(Duration::from_millis(200));
+                }
+                Some("cancelled") => {
+                    was_cancelled = true;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        if was_cancelled {
+            final_answer = "Task was cancelled by user.".into();
+            break;
+        }
+        let redirects = drain_task_redirects(&task_id);
+        if !redirects.is_empty() {
+            convo.push(json!({
+                "role": "user",
+                "content": format!("User update / guidance:\n{}", redirects.join("\n"))
+            }));
+        }
+
+        if step == 1 {
+            if let Some(t) = update_task_plan_step(&task_id, "step_1", "in_progress", None) {
+                let _ = sse_event(stream, "plan_update", &json!({"task_id": task_id, "plan": t.plan}));
+            }
+        }
+
         let Some((raw_reply, was_online)) = call_agent_llm(&convo, &model, online) else {
             final_answer = "Neither the online nor the local model answered. Check your Wi-Fi or local Ollama runtime.".into();
+            let _ = update_task_state(&task_id, "failed", Some(final_answer.clone()));
             break;
         };
         if was_online {
@@ -3616,6 +4102,7 @@ pub fn run_agent_sse(
                 if tool.eq_ignore_ascii_case("optimize_pc") {
                     let risky = args.get("allow_risky").and_then(|v| v.as_bool()).unwrap_or(false);
                     let final_id = if used_online { "online-nemotron".to_string() } else { model_id };
+                    let _ = update_task_state(&task_id, "completed", None);
                     return stream_optimization_agent_sse(stream, risky, auto_approve, &final_id);
                 }
 
@@ -3625,6 +4112,7 @@ pub fn run_agent_sse(
                     &json!({
                         "step": step,
                         "id": step_id,
+                        "task_id": task_id,
                         "tool": tool,
                         "args": args,
                         "status": "running",
@@ -3637,15 +4125,16 @@ pub fn run_agent_sse(
                 let mut allow_risky = auto_approve;
                 let mut denied_msg: Option<String> = None;
 
-                if matches!(tool.as_str(), "run_command" | "powershell") {
+                if matches!(tool.as_str(), "run_command" | "powershell" | "workspace_exec") {
                     let cmd = args.get("command").or_else(|| args.get("cmd")).and_then(|v| v.as_str()).unwrap_or("");
                     match check_command_safety(cmd) {
                         CommandSafety::Blocked(reason) => {
                             denied_msg = Some(reason);
                         }
                         CommandSafety::NeedsConfirmation(reason) if !auto_approve => {
-                            match await_confirmation(
+                            match await_confirmation_for_task(
                                 stream,
+                                Some(&task_id),
                                 &tool,
                                 &format!("{reason} Command: {cmd}"),
                                 &args,
@@ -3662,8 +4151,9 @@ pub fn run_agent_sse(
                     if is_protected_path(&p) {
                         denied_msg = Some(format!("Blocked: '{}' is a protected path.", p.display()));
                     } else if !auto_approve {
-                        match await_confirmation(
+                        match await_confirmation_for_task(
                             stream,
+                            Some(&task_id),
                             "delete_to_recycle_bin",
                             &format!("Move '{}' to the Recycle Bin?", p.display()),
                             &json!({"path": p.to_string_lossy()}),
@@ -3682,6 +4172,49 @@ pub fn run_agent_sse(
                 };
 
                 let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+
+                // Track coding artifacts & bounded verification convergence
+                if ok && matches!(tool.as_str(), "workspace_apply" | "write_file" | "edit_file") {
+                    let _ = update_task_plan_step(&task_id, "step_1", "completed", None);
+                    if let Some(t) = update_task_plan_step(&task_id, "step_2", "in_progress", None) {
+                        let _ = sse_event(stream, "plan_update", &json!({"task_id": task_id, "plan": t.plan}));
+                    }
+                    if let Some(cid) = result.get("checkpoint_id").and_then(|v| v.as_str()) {
+                        latest_checkpoint_id = Some(cid.to_string());
+                    }
+                    if let Some(files) = result.get("files_changed").and_then(|v| v.as_array()) {
+                        for f in files.iter().filter_map(|x| x.as_str()) {
+                            if !changed_files.iter().any(|c| c == f) {
+                                changed_files.push(f.to_string());
+                            }
+                        }
+                    } else if let Some(p) = args.get("path").and_then(|v| v.as_str()) {
+                        if !changed_files.iter().any(|c| c == p) {
+                            changed_files.push(p.to_string());
+                        }
+                    }
+                    if let Some(diffs) = result.get("diffs").and_then(|v| v.as_array()) {
+                        collected_diffs.extend(diffs.iter().cloned());
+                    }
+                }
+
+                let mut verify_stop_reason: Option<String> = None;
+                if matches!(tool.as_str(), "workspace_exec" | "run_command" | "powershell") {
+                    let cmd = args.get("command").or_else(|| args.get("cmd")).and_then(|v| v.as_str()).unwrap_or("");
+                    let stderr = result.get("stderr").and_then(|v| v.as_str()).unwrap_or("");
+                    let stdout = result.get("stdout").and_then(|v| v.as_str()).unwrap_or("");
+                    verification_results.push(json!({
+                        "command": cmd,
+                        "ok": ok,
+                        "exit_code": result.get("exit_code").cloned().unwrap_or(json!(if ok { 0 } else { 1 })),
+                        "summary": if ok { "passed" } else { "failed" },
+                    }));
+                    let sig = format!("{}|{}", cmd, stderr.chars().take(160).collect::<String>());
+                    if let Err(stop_msg) = verify_loop.record(ok, if !sig.is_empty() { &sig } else { stdout }) {
+                        verify_stop_reason = Some(stop_msg);
+                    }
+                }
+
                 let raw_out = serde_json::to_string_pretty(&result).unwrap_or_default();
                 let preview: String = raw_out.chars().take(2400).collect();
 
@@ -3691,6 +4224,7 @@ pub fn run_agent_sse(
                     &json!({
                         "step": step,
                         "id": step_id,
+                        "task_id": task_id,
                         "tool": tool,
                         "args": args,
                         "status": if ok { "done" } else { "error" },
@@ -3709,6 +4243,9 @@ pub fn run_agent_sse(
 
                 convo.push(json!({"role": "assistant", "content": raw_reply}));
                 let mut obs = format!("Tool `{tool}` result:\n{preview}");
+                if let Some(ref stop_msg) = verify_stop_reason {
+                    obs.push_str(&format!("\n\n{stop_msg} Return {{\"done\": true, \"answer\": \"...\"}} now with your findings."));
+                }
                 if repeat_count >= 1 {
                     obs.push_str("\n\nYou just repeated the exact same tool call. Do not repeat it again — either call a different tool or return {\"done\": true, \"answer\": \"...\"}.");
                 }
@@ -3716,6 +4253,10 @@ pub fn run_agent_sse(
                     obs.push_str("\n\nMaximum steps reached. Now return {\"done\": true, \"answer\": \"...\"} summarizing what was completed.");
                 }
                 convo.push(json!({"role": "user", "content": obs}));
+
+                if verify_stop_reason.is_some() {
+                    break;
+                }
             }
         }
     }
@@ -3733,6 +4274,34 @@ pub fn run_agent_sse(
         } else {
             final_answer = "Completed the executed steps above.".into();
         }
+    }
+
+    // Finalize task state, plan checklist, and completion walkthrough artifact
+    let final_state = if was_cancelled {
+        "cancelled"
+    } else if get_task_state(&task_id).as_deref() == Some("failed") {
+        "failed"
+    } else {
+        "completed"
+    };
+    if final_state == "completed" {
+        let _ = update_task_plan_step(&task_id, "step_1", "completed", None);
+        let _ = update_task_plan_step(&task_id, "step_2", "completed", None);
+        let _ = update_task_plan_step(&task_id, "step_3", "completed", None);
+    }
+    let wt = WalkthroughArtifact {
+        summary: final_answer.chars().take(600).collect(),
+        changed_files,
+        diffs: collected_diffs,
+        verification_results,
+        checkpoint_id: latest_checkpoint_id,
+        completed_at: now_unix(),
+    };
+    let _ = set_task_walkthrough(&task_id, wt.clone(), verify_loop.iterations);
+    if let Some(t) = update_task_state(&task_id, final_state, None) {
+        let _ = sse_event(stream, "plan_update", &json!({"task_id": task_id, "plan": t.plan}));
+        let _ = sse_event(stream, "walkthrough", &json!({"task_id": task_id, "walkthrough": wt}));
+        let _ = sse_event(stream, "task_state", &json!(t));
     }
 
     let formatted = mathfix::normalize(&final_answer);
@@ -3977,5 +4546,44 @@ mod tests {
 
         let t3 = parse_agent_turn("{\"done\": true, \"answer\": \"All set!\"}");
         assert_eq!(t3, AgentTurn::FinalAnswer("All set!".into()));
+    }
+
+    #[test]
+    fn agent_task_controls_plan_comments_and_verification_convergence() {
+        let task = create_agent_task("Fix bug in parser", Path::new("."));
+        assert_eq!(task.state, "queued");
+        let _ = update_task_state(&task.id, "running", None);
+
+        // Pause -> Resume -> Redirect -> Plan Comment -> Cancel
+        let paused = control_agent_task(&task.id, "pause", None);
+        assert_eq!(paused["ok"], true);
+        assert_eq!(paused["task"]["state"], "paused");
+
+        let resumed = control_agent_task(&task.id, "resume", None);
+        assert_eq!(resumed["task"]["state"], "running");
+
+        let redir = control_agent_task(&task.id, "redirect", Some("Focus on line 42"));
+        assert_eq!(redir["ok"], true);
+
+        let cmt = add_plan_comment(&task.id, Some("step_2"), "Keep API backward compatible");
+        assert_eq!(cmt["ok"], true);
+        let notes = drain_task_redirects(&task.id);
+        assert_eq!(notes.len(), 2);
+
+        let cancelled = control_agent_task(&task.id, "cancel", None);
+        assert_eq!(cancelled["task"]["state"], "cancelled");
+
+        // Bounded verification loop: repeated identical failure stops early
+        let mut vl = VerificationLoop::new(5);
+        assert!(vl.record(false, "cargo test|error E0308").is_ok());
+        assert!(vl.record(false, "cargo test|error E0308").is_err());
+
+        // Distinct failures stop at max 5 iterations
+        let mut vl2 = VerificationLoop::new(5);
+        assert!(vl2.record(false, "err1").is_ok());
+        assert!(vl2.record(false, "err2").is_ok());
+        assert!(vl2.record(false, "err3").is_ok());
+        assert!(vl2.record(false, "err4").is_ok());
+        assert!(vl2.record(false, "err5").is_err());
     }
 }

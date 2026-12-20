@@ -1715,6 +1715,85 @@ html:not([data-theme="light"]){--nue-body:#ececf0;--nue-eye:#0a0a0c}
 }
 .ag-ws-toggle:hover{color:var(--text)}
 
+/* ---- Project Workspace Pins & Agent Manager ---- */
+.ag-ws-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ag-idx-badge{
+  font-family:'Martian Mono',ui-monospace,Consolas,monospace;font-size:10.5px;
+  color:var(--text-faint);padding:2px 7px;border-radius:999px;
+  background:var(--panel-2);border:1px solid var(--border);white-space:nowrap;
+}
+.ag-pins-row{
+  width:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  margin-top:-6px;margin-bottom:10px;
+}
+.ag-pins-row:empty{display:none;margin:0}
+.ag-pin-chip{
+  display:inline-flex;align-items:center;gap:6px;max-width:240px;
+  padding:3px 8px;border-radius:999px;font-size:11.5px;
+  background:var(--panel);border:1px solid var(--border);color:var(--text-dim);
+  cursor:pointer;transition:border-color .15s,color .15s,background .15s;
+}
+.ag-pin-chip:hover{border-color:var(--accent-dim);color:var(--text)}
+.ag-pin-chip.active{border-color:var(--accent);color:var(--text);background:var(--panel-2)}
+.ag-pin-chip.is-file{border-style:dashed}
+.ag-pin-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:'Martian Mono',ui-monospace,Consolas,monospace;font-size:11px}
+.ag-pin-x{
+  border:0;background:none;color:var(--text-faint);cursor:pointer;padding:0 2px;
+  font-size:12px;line-height:1;
+}
+.ag-pin-x:hover{color:var(--danger)}
+
+.ag-mgr-panel{
+  width:100%;margin-bottom:12px;border-radius:14px;background:var(--panel);
+  border:1px solid var(--border);padding:10px 12px;display:none;flex-direction:column;gap:10px;
+  max-height:310px;overflow-y:auto;flex-shrink:0;
+}
+.ag-mgr-panel.open{display:flex}
+.ag-mgr-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ag-mgr-title{font-size:12px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;color:var(--text-dim)}
+.ag-approvals-box{display:flex;flex-direction:column;gap:6px}
+.ag-approvals-box:empty{display:none}
+.ag-appr-item{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  padding:8px 10px;border-radius:10px;background:rgba(217,155,67,.09);
+  border:1px solid rgba(217,155,67,.35);font-size:12px;color:var(--text);
+}
+.ag-task-list{display:flex;flex-direction:column;gap:8px}
+.ag-task-card{
+  border:1px solid var(--border);background:var(--panel-2);border-radius:12px;
+  padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12.5px;
+}
+.ag-task-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.ag-task-goal{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px}
+.ag-state-badge{
+  font-family:'Martian Mono',ui-monospace,Consolas,monospace;font-size:10px;font-weight:700;
+  text-transform:uppercase;padding:2px 7px;border-radius:999px;border:1px solid var(--border);
+  background:var(--panel-3);color:var(--text-dim);
+}
+.ag-state-badge.st-running{color:var(--accent);border-color:var(--accent-dim)}
+.ag-state-badge.st-waiting_approval{color:#f0b45b;border-color:rgba(240,180,91,.45)}
+.ag-state-badge.st-completed{color:#3ecf8e;border-color:rgba(62,207,142,.4)}
+.ag-state-badge.st-failed,.ag-state-badge.st-cancelled{color:var(--danger);border-color:rgba(224,113,95,.4)}
+.ag-state-badge.st-paused{color:#b9a7ff;border-color:rgba(185,167,255,.4)}
+.ag-task-ctrls{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.ag-plan-list{display:flex;flex-direction:column;gap:4px;padding-left:2px}
+.ag-plan-row{display:flex;align-items:flex-start;gap:6px;font-size:12px;color:var(--text-dim)}
+.ag-plan-row.is-completed{color:var(--text);opacity:.85}
+.ag-plan-cmt-row{display:flex;gap:6px;margin-top:2px}
+.ag-plan-cmt-inp{
+  flex:1;min-width:0;padding:4px 8px;border-radius:8px;border:1px solid var(--border);
+  background:var(--panel);color:var(--text);font-size:11.5px;outline:none;
+}
+.ag-plan-cmt-inp:focus{border-color:var(--accent-dim)}
+.ag-wt-box{
+  border-top:1px solid var(--border);padding-top:7px;display:flex;flex-direction:column;gap:6px;
+}
+.ag-diff-pre{
+  margin:0;padding:8px;border-radius:8px;background:var(--bg);border:1px solid var(--border);
+  font-family:'Martian Mono',ui-monospace,Consolas,monospace;font-size:11px;line-height:1.45;
+  max-height:140px;overflow:auto;white-space:pre;color:var(--text-dim);
+}
+
 /* ---- Nue Cowork Starter Chips ---- */
 .ag-chips{
   width:100%;display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:14px;
@@ -3076,14 +3155,29 @@ html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{ background: rgba(0,0,0
               <div class="ag-ws-bar" id="agWsBar">
                 <div class="ag-ws-left">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
-                  <span class="ag-ws-label">Workspace</span>
+                  <span class="ag-ws-label">Project</span>
                   <span class="ag-ws-path" id="agWorkspacePath" title="Desktop">Desktop</span>
-                  <button type="button" class="ag-ws-btn" id="agWorkspaceBtn">Change</button>
+                  <div class="ag-ws-actions">
+                    <button type="button" class="ag-ws-btn" id="agWorkspaceBtn" title="Pin a project folder">Pin project</button>
+                    <button type="button" class="ag-ws-btn" id="agPinFileBtn" title="Pin an individual file">Pin file</button>
+                    <button type="button" class="ag-ws-btn" id="agIndexBtn" title="Run incremental project index">Index</button>
+                    <span class="ag-idx-badge" id="agIndexStatus">Not indexed</span>
+                    <button type="button" class="ag-ws-btn" id="agTasksToggleBtn" title="Toggle Agent Manager tasks & approvals">Tasks (0)</button>
+                  </div>
                 </div>
                 <label class="ag-ws-toggle" title="When off, destructive file deletes and risky shell commands ask for your approval first.">
                   <input type="checkbox" id="agAutoApprove">
                   <span>Auto-approve safe/file actions</span>
                 </label>
+              </div>
+              <div class="ag-pins-row" id="agPinsRow"></div>
+              <div class="ag-mgr-panel" id="agManagerPanel">
+                <div class="ag-mgr-head">
+                  <span class="ag-mgr-title">Agent Manager</span>
+                  <button type="button" class="ag-ws-btn" id="agMgrRefreshBtn">Refresh</button>
+                </div>
+                <div class="ag-approvals-box" id="agApprovalInbox"></div>
+                <div class="ag-task-list" id="agTaskCards"></div>
               </div>
               <div class="mx-box">
                 <textarea id="agentHomeInput" rows="2" placeholder="Assign a Cowork task — optimize PC, organize files, run scripts…"></textarea>
@@ -3610,6 +3704,12 @@ async function askAgentSse(payload, handlers, signal){
       if(handlers.onStep) handlers.onStep(obj);
     } else if(evName === 'confirm_needed'){
       if(handlers.onConfirm) handlers.onConfirm(obj);
+    } else if(evName === 'task_state'){
+      if(handlers.onTaskState) handlers.onTaskState(obj);
+    } else if(evName === 'plan_update'){
+      if(handlers.onPlanUpdate) handlers.onPlanUpdate(obj);
+    } else if(evName === 'walkthrough'){
+      if(handlers.onWalkthrough) handlers.onWalkthrough(obj);
     } else if(evName === 'done' || obj.done === true){
       streamEnded = true;
       if(handlers.onDone) handlers.onDone(obj);
@@ -6557,12 +6657,28 @@ var busy = false;
   var view = $('view-agent'), hero = NueMount($('agentNue'), {mode:'idle'}), thread = $('agThread');
   var inp = $('agentHomeInput'), go = $('agentGo'), newBtn = $('agentNew');
   var wsPathEl = $('agWorkspacePath'), wsBtn = $('agWorkspaceBtn'), autoEl = $('agAutoApprove');
+  var pinFileBtn = $('agPinFileBtn'), indexBtn = $('agIndexBtn'), indexStatusEl = $('agIndexStatus');
+  var pinsRowEl = $('agPinsRow'), tasksToggleBtn = $('agTasksToggleBtn'), mgrPanelEl = $('agManagerPanel');
+  var mgrRefreshBtn = $('agMgrRefreshBtn'), approvalInboxEl = $('agApprovalInbox'), taskCardsEl = $('agTaskCards');
   var chipsWrap = $('agStarterChips');
   if(!view || !thread || !inp || !go) return;
 
   var agMsgs = [], ctrl = null, finishCur = null, calmT = null; busy = false;
   var coworkWorkspace = '';
+  var wsPins = { active_project: null, pinned_projects: [], recent_projects: [], pinned_files: [] };
+  var agentTasks = [];
+  var pendingApprovals = [];
+
   try { coworkWorkspace = localStorage.getItem('arch.cowork.ws.v1') || ''; } catch(e){}
+  try {
+    var savedPins = JSON.parse(localStorage.getItem('arch.cowork.pins.v1') || 'null');
+    if(savedPins && typeof savedPins === 'object'){
+      wsPins.active_project = savedPins.active_project || coworkWorkspace || null;
+      wsPins.pinned_projects = Array.isArray(savedPins.pinned_projects) ? savedPins.pinned_projects : [];
+      wsPins.recent_projects = Array.isArray(savedPins.recent_projects) ? savedPins.recent_projects : [];
+      wsPins.pinned_files = Array.isArray(savedPins.pinned_files) ? savedPins.pinned_files : [];
+    }
+  } catch(e){}
   try {
     if(autoEl){
       autoEl.checked = localStorage.getItem('arch.cowork.auto.v1') === '1';
@@ -6572,18 +6688,350 @@ var busy = false;
     }
   } catch(e){}
 
+  function baseName(p){
+    var parts = String(p || '').replace(/\\/g, '/').split('/').filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : String(p || '');
+  }
+
+  function savePinsLocal(){
+    try {
+      localStorage.setItem('arch.cowork.pins.v1', JSON.stringify(wsPins));
+      if(coworkWorkspace) localStorage.setItem('arch.cowork.ws.v1', coworkWorkspace);
+    } catch(e){}
+  }
+
   function renderWorkspaceLabel(){
     if(!wsPathEl) return;
     if(!coworkWorkspace){
       wsPathEl.textContent = 'Desktop';
       wsPathEl.title = 'Default workspace (Desktop)';
     } else {
-      var parts = coworkWorkspace.replace(/\\/g, '/').split('/').filter(Boolean);
-      wsPathEl.textContent = parts.length ? parts[parts.length - 1] : coworkWorkspace;
+      wsPathEl.textContent = baseName(coworkWorkspace);
       wsPathEl.title = coworkWorkspace;
     }
   }
-  renderWorkspaceLabel();
+
+  function renderPinsBar(){
+    renderWorkspaceLabel();
+    if(!pinsRowEl) return;
+    pinsRowEl.innerHTML = '';
+    (wsPins.pinned_projects || []).forEach(function(proj){
+      var chip = document.createElement('div');
+      chip.className = 'ag-pin-chip' + (coworkWorkspace && proj.toLowerCase() === coworkWorkspace.toLowerCase() ? ' active' : '');
+      chip.title = proj;
+      var nm = document.createElement('span');
+      nm.className = 'ag-pin-name';
+      nm.textContent = baseName(proj);
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'ag-pin-x';
+      x.textContent = '×';
+      x.title = 'Unpin project';
+      chip.addEventListener('click', async function(){
+        coworkWorkspace = proj;
+        wsPins.active_project = proj;
+        savePinsLocal();
+        renderPinsBar();
+        try {
+          await apiFetch('/api/workspace/pins', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ active_project: proj })
+          });
+        } catch(e){}
+      });
+      x.addEventListener('click', async function(ev){
+        ev.stopPropagation();
+        wsPins.pinned_projects = (wsPins.pinned_projects || []).filter(function(p){ return p !== proj; });
+        if(coworkWorkspace === proj) coworkWorkspace = wsPins.pinned_projects[0] || '';
+        wsPins.active_project = coworkWorkspace || null;
+        savePinsLocal();
+        renderPinsBar();
+        try {
+          await apiFetch('/api/workspace/pins', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ project: proj })
+          });
+        } catch(e){}
+      });
+      chip.appendChild(nm);
+      chip.appendChild(x);
+      pinsRowEl.appendChild(chip);
+    });
+    (wsPins.pinned_files || []).forEach(function(fp){
+      var chip = document.createElement('div');
+      chip.className = 'ag-pin-chip is-file';
+      chip.title = 'Pinned file: ' + fp;
+      var nm = document.createElement('span');
+      nm.className = 'ag-pin-name';
+      nm.textContent = '📄 ' + baseName(fp);
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'ag-pin-x';
+      x.textContent = '×';
+      x.title = 'Unpin file';
+      x.addEventListener('click', async function(ev){
+        ev.stopPropagation();
+        wsPins.pinned_files = (wsPins.pinned_files || []).filter(function(f){ return f !== fp; });
+        savePinsLocal();
+        renderPinsBar();
+        try {
+          await apiFetch('/api/workspace/pins', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ file: fp })
+          });
+        } catch(e){}
+      });
+      chip.appendChild(nm);
+      chip.appendChild(x);
+      pinsRowEl.appendChild(chip);
+    });
+  }
+
+  async function syncPinsFromServer(){
+    try {
+      var r = await apiFetch('/api/workspace/pins');
+      if(r && r.ok){
+        var d = await r.json();
+        if(d && d.ok){
+          wsPins.active_project = d.active_project || coworkWorkspace || null;
+          wsPins.pinned_projects = Array.isArray(d.pinned_projects) ? d.pinned_projects : [];
+          wsPins.recent_projects = Array.isArray(d.recent_projects) ? d.recent_projects : [];
+          wsPins.pinned_files = Array.isArray(d.pinned_files) ? d.pinned_files : [];
+          if(wsPins.active_project) coworkWorkspace = wsPins.active_project;
+          savePinsLocal();
+          renderPinsBar();
+        }
+      }
+    } catch(e){}
+  }
+
+  async function runWorkspaceIndex(force){
+    if(!coworkWorkspace){
+      showArchToast('Pin a project folder first to index it', true);
+      return;
+    }
+    if(indexStatusEl) indexStatusEl.textContent = 'Indexing…';
+    try {
+      var r = await apiFetch('/api/workspace/index', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ root: coworkWorkspace, force: !!force })
+      });
+      var d = r ? await r.json() : null;
+      if(d && d.ok){
+        if(indexStatusEl) indexStatusEl.textContent = d.total_files + ' files · ' + d.total_symbols + ' syms';
+        showArchToast('Indexed ' + d.total_files + ' files (' + d.skipped_unchanged + ' cached)');
+      } else {
+        if(indexStatusEl) indexStatusEl.textContent = 'Index failed';
+        showArchToast((d && d.error) || 'Failed to index workspace', true);
+      }
+    } catch(e){
+      if(indexStatusEl) indexStatusEl.textContent = 'Index failed';
+      showArchToast('Failed to index workspace', true);
+    }
+  }
+
+  function upsertTaskLocal(taskObj){
+    if(!taskObj || !taskObj.id) return;
+    var idx = agentTasks.findIndex(function(t){ return t.id === taskObj.id; });
+    if(idx >= 0) agentTasks[idx] = Object.assign({}, agentTasks[idx], taskObj);
+    else agentTasks.unshift(taskObj);
+    renderAgentManager();
+  }
+
+  function renderAgentManager(){
+    if(tasksToggleBtn){
+      var badgeCount = agentTasks.length + pendingApprovals.length;
+      tasksToggleBtn.textContent = pendingApprovals.length
+        ? ('Tasks (' + agentTasks.length + ' · ' + pendingApprovals.length + '!)')
+        : ('Tasks (' + agentTasks.length + ')');
+      tasksToggleBtn.setAttribute('data-count', String(badgeCount));
+    }
+    if(approvalInboxEl){
+      approvalInboxEl.innerHTML = '';
+      pendingApprovals.forEach(function(item){
+        var row = document.createElement('div');
+        row.className = 'ag-appr-item';
+        var txt = document.createElement('span');
+        txt.textContent = '[Approval] ' + (item.tool || 'action') + ': ' + (item.summary || '');
+        var acts = document.createElement('div');
+        acts.className = 'ag-task-ctrls';
+        var okB = document.createElement('button');
+        okB.type = 'button'; okB.className = 'ag-ws-btn'; okB.textContent = 'Approve';
+        var noB = document.createElement('button');
+        noB.type = 'button'; noB.className = 'ag-ws-btn'; noB.textContent = 'Deny';
+        okB.addEventListener('click', async function(){
+          await apiFetch('/api/agent/confirm', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({confirm_id:item.confirm_id, approved:true}) });
+          refreshAgentManager();
+        });
+        noB.addEventListener('click', async function(){
+          await apiFetch('/api/agent/confirm', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({confirm_id:item.confirm_id, approved:false}) });
+          refreshAgentManager();
+        });
+        acts.appendChild(okB); acts.appendChild(noB);
+        row.appendChild(txt); row.appendChild(acts);
+        approvalInboxEl.appendChild(row);
+      });
+    }
+    if(!taskCardsEl) return;
+    taskCardsEl.innerHTML = '';
+    if(!agentTasks.length){
+      var empty = document.createElement('div');
+      empty.style.cssText = 'font-size:12px;color:var(--text-faint);padding:4px 2px';
+      empty.textContent = 'No coding/agent tasks yet. Send a task below to see live plan, diffs, and controls.';
+      taskCardsEl.appendChild(empty);
+      return;
+    }
+    agentTasks.slice(0, 8).forEach(function(task){
+      var card = document.createElement('div');
+      card.className = 'ag-task-card';
+      var top = document.createElement('div');
+      top.className = 'ag-task-top';
+      var goalEl = document.createElement('span');
+      goalEl.className = 'ag-task-goal';
+      goalEl.textContent = task.goal || task.id;
+      goalEl.title = task.goal || '';
+      var badge = document.createElement('span');
+      badge.className = 'ag-state-badge st-' + (task.state || 'queued');
+      badge.textContent = task.state || 'queued';
+      var ctrls = document.createElement('div');
+      ctrls.className = 'ag-task-ctrls';
+      ctrls.appendChild(badge);
+
+      if(task.state === 'running' || task.state === 'waiting_approval'){
+        var pauseB = document.createElement('button');
+        pauseB.type = 'button'; pauseB.className = 'ag-ws-btn'; pauseB.textContent = 'Pause';
+        pauseB.addEventListener('click', async function(){
+          var r = await apiFetch('/api/agent/task/control', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({task_id:task.id, action:'pause'}) });
+          var d = r ? await r.json() : null;
+          if(d && d.ok && d.task) upsertTaskLocal(d.task);
+        });
+        ctrls.appendChild(pauseB);
+      }
+      if(task.state === 'paused'){
+        var resB = document.createElement('button');
+        resB.type = 'button'; resB.className = 'ag-ws-btn'; resB.textContent = 'Resume';
+        resB.addEventListener('click', async function(){
+          var r = await apiFetch('/api/agent/task/control', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({task_id:task.id, action:'resume'}) });
+          var d = r ? await r.json() : null;
+          if(d && d.ok && d.task) upsertTaskLocal(d.task);
+        });
+        ctrls.appendChild(resB);
+      }
+      if(task.state === 'running' || task.state === 'paused' || task.state === 'waiting_approval' || task.state === 'queued'){
+        var stopB = document.createElement('button');
+        stopB.type = 'button'; stopB.className = 'ag-ws-btn'; stopB.textContent = 'Stop';
+        stopB.addEventListener('click', async function(){
+          var r = await apiFetch('/api/agent/task/control', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({task_id:task.id, action:'cancel'}) });
+          var d = r ? await r.json() : null;
+          if(d && d.ok && d.task) upsertTaskLocal(d.task);
+        });
+        ctrls.appendChild(stopB);
+      }
+      top.appendChild(goalEl);
+      top.appendChild(ctrls);
+      card.appendChild(top);
+
+      if(Array.isArray(task.plan) && task.plan.length){
+        var plist = document.createElement('div');
+        plist.className = 'ag-plan-list';
+        task.plan.forEach(function(step){
+          var row = document.createElement('div');
+          row.className = 'ag-plan-row is-' + (step.status || 'pending');
+          var mark = step.status === 'completed' ? '✓' : (step.status === 'in_progress' ? '●' : '○');
+          row.textContent = mark + ' ' + (step.title || step.id);
+          if(Array.isArray(step.comments) && step.comments.length){
+            row.textContent += '  [' + step.comments.map(function(c){ return c.text; }).join('; ') + ']';
+          }
+          plist.appendChild(row);
+        });
+        var cmtRow = document.createElement('div');
+        cmtRow.className = 'ag-plan-cmt-row';
+        var cmtInp = document.createElement('input');
+        cmtInp.type = 'text'; cmtInp.className = 'ag-plan-cmt-inp';
+        cmtInp.placeholder = 'Add inline plan comment or redirect note…';
+        var cmtBtn = document.createElement('button');
+        cmtBtn.type = 'button'; cmtBtn.className = 'ag-ws-btn'; cmtBtn.textContent = 'Comment';
+        cmtBtn.addEventListener('click', async function(){
+          var txt = cmtInp.value.trim();
+          if(!txt) return;
+          var r = await apiFetch('/api/agent/plan/comment', {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({ task_id: task.id, comment: txt })
+          });
+          var d = r ? await r.json() : null;
+          if(d && d.ok && d.task){ cmtInp.value = ''; upsertTaskLocal(d.task); showArchToast('Plan comment added'); }
+        });
+        cmtRow.appendChild(cmtInp); cmtRow.appendChild(cmtBtn);
+        plist.appendChild(cmtRow);
+        card.appendChild(plist);
+      }
+
+      if(task.walkthrough){
+        var wt = task.walkthrough;
+        var wtBox = document.createElement('div');
+        wtBox.className = 'ag-wt-box';
+        var wtHead = document.createElement('div');
+        wtHead.className = 'ag-task-top';
+        var wtInfo = document.createElement('span');
+        wtInfo.style.cssText = 'font-size:11.5px;color:var(--text-dim)';
+        var changedCount = Array.isArray(wt.changed_files) ? wt.changed_files.length : 0;
+        var verCount = Array.isArray(wt.verification_results) ? wt.verification_results.length : 0;
+        wtInfo.textContent = 'Walkthrough: ' + changedCount + ' file(s) changed · ' + verCount + ' check(s)';
+        wtHead.appendChild(wtInfo);
+        if(wt.checkpoint_id){
+          var revBtn = document.createElement('button');
+          revBtn.type = 'button'; revBtn.className = 'ag-ws-btn'; revBtn.textContent = 'Revert';
+          revBtn.title = 'Revert checkpoint ' + wt.checkpoint_id;
+          revBtn.addEventListener('click', async function(){
+            var r = await apiFetch('/api/workspace/revert', {
+              method:'POST', headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({ checkpoint_id: wt.checkpoint_id, root: coworkWorkspace || undefined })
+            });
+            var d = r ? await r.json() : null;
+            if(d && d.ok){ revBtn.disabled = true; revBtn.textContent = 'Reverted'; showArchToast('Checkpoint reverted'); }
+            else { showArchToast((d && d.error) || 'Revert failed', true); }
+          });
+          wtHead.appendChild(revBtn);
+        }
+        wtBox.appendChild(wtHead);
+        if(Array.isArray(wt.diffs) && wt.diffs.length){
+          var pre = document.createElement('pre');
+          pre.className = 'ag-diff-pre';
+          pre.textContent = wt.diffs.map(function(df){ return df.diff || ''; }).filter(Boolean).join('\n').slice(0, 2400);
+          if(pre.textContent) wtBox.appendChild(pre);
+        }
+        card.appendChild(wtBox);
+      }
+
+      taskCardsEl.appendChild(card);
+    });
+  }
+
+  async function refreshAgentManager(){
+    try {
+      var rt = await apiFetch('/api/agent/tasks');
+      if(rt && rt.ok){
+        var dt = await rt.json();
+        if(dt && Array.isArray(dt.tasks)) agentTasks = dt.tasks;
+      }
+    } catch(e){}
+    try {
+      var ra = await apiFetch('/api/agent/approvals');
+      if(ra && ra.ok){
+        var da = await ra.json();
+        if(da && Array.isArray(da.approvals)) pendingApprovals = da.approvals;
+      }
+    } catch(e){}
+    renderAgentManager();
+  }
+
+  renderPinsBar();
+  syncPinsFromServer();
+  refreshAgentManager();
 
   if(wsBtn){
     wsBtn.addEventListener('click', async function(){
@@ -6592,15 +7040,72 @@ var busy = false;
           var res = await window.electronAPI.pickFolder();
           if(res && res.ok && res.path){
             coworkWorkspace = res.path;
-            try { localStorage.setItem('arch.cowork.ws.v1', coworkWorkspace); } catch(e){}
-            renderWorkspaceLabel();
-            showArchToast('Workspace set to ' + wsPathEl.textContent);
+            wsPins.active_project = res.path;
+            if((wsPins.pinned_projects || []).indexOf(res.path) === -1) wsPins.pinned_projects.unshift(res.path);
+            savePinsLocal();
+            renderPinsBar();
+            try {
+              var pr = await apiFetch('/api/workspace/pins', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pin_project: res.path, set_active: true })
+              });
+              if(pr && pr.ok){
+                var pd = await pr.json();
+                if(pd && pd.ok){
+                  wsPins.active_project = pd.active_project || res.path;
+                  wsPins.pinned_projects = pd.pinned_projects || wsPins.pinned_projects;
+                  savePinsLocal();
+                  renderPinsBar();
+                }
+              }
+            } catch(e){}
+            showArchToast('Pinned project ' + baseName(res.path));
+            runWorkspaceIndex(false);
           }
         } catch(e){ showArchToast('Could not open folder picker', true); }
       } else {
         showArchToast('Folder picker is available in the Arch desktop app', true);
       }
     });
+  }
+
+  if(pinFileBtn){
+    pinFileBtn.addEventListener('click', async function(){
+      if(window.electronAPI && typeof window.electronAPI.pickFile === 'function'){
+        try {
+          var res = await window.electronAPI.pickFile();
+          if(res && res.ok && res.path){
+            if((wsPins.pinned_files || []).indexOf(res.path) === -1) wsPins.pinned_files.unshift(res.path);
+            savePinsLocal();
+            renderPinsBar();
+            try {
+              await apiFetch('/api/workspace/pins', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pin_file: res.path })
+              });
+            } catch(e){}
+            showArchToast('Pinned file ' + baseName(res.path));
+          }
+        } catch(e){ showArchToast('Could not open file picker', true); }
+      } else {
+        showArchToast('File picker is available in the Arch desktop app', true);
+      }
+    });
+  }
+
+  if(indexBtn){
+    indexBtn.addEventListener('click', function(){ runWorkspaceIndex(false); });
+  }
+  if(tasksToggleBtn && mgrPanelEl){
+    tasksToggleBtn.addEventListener('click', function(){
+      mgrPanelEl.classList.toggle('open');
+      if(mgrPanelEl.classList.contains('open')) refreshAgentManager();
+    });
+  }
+  if(mgrRefreshBtn){
+    mgrRefreshBtn.addEventListener('click', function(){ refreshAgentManager(); });
   }
 
   setThinking(false);
@@ -6783,11 +7288,22 @@ var busy = false;
 
     askAgentSse(agentPayload, {
       onStep: function(ev){ if(ended) return; hideStatusOnce(); cardHost.upsertStep(ev); },
-      onConfirm: function(ev){ if(ended) return; hideStatusOnce(); cardHost.addConfirm(ev); },
+      onConfirm: function(ev){ if(ended) return; hideStatusOnce(); cardHost.addConfirm(ev); refreshAgentManager(); },
+      onTaskState: function(ev){ if(ended) return; upsertTaskLocal(ev); },
+      onPlanUpdate: function(ev){
+        if(ended || !ev || !ev.task_id) return;
+        var existing = agentTasks.find(function(t){ return t.id === ev.task_id; });
+        if(existing){ existing.plan = ev.plan || existing.plan; renderAgentManager(); }
+      },
+      onWalkthrough: function(ev){
+        if(ended || !ev || !ev.task_id) return;
+        var existing = agentTasks.find(function(t){ return t.id === ev.task_id; });
+        if(existing){ existing.walkthrough = ev.walkthrough; renderAgentManager(); }
+      },
       onChunk: function(chunk){ if(ended) return; hideStatusOnce(); text += chunk; sched(); },
-      onDone: function(){ end(true, false); },
-      onAbort: function(){ cardHost.cancelPending(); end(true, true); },
-      onError: function(){ end(false, false); }
+      onDone: function(){ end(true, false); refreshAgentManager(); },
+      onAbort: function(){ cardHost.cancelPending(); end(true, true); refreshAgentManager(); },
+      onError: function(){ end(false, false); refreshAgentManager(); }
     }, ctrl.signal);
   }
 
