@@ -1,9 +1,11 @@
 ﻿{
   "product": "Nue",
-  "version": "1.3.1",
-  "schema": 2,
-  "ui": "heynixi-floating-pill",
+  "version": "1.4.0",
+  "schema": 4,
+  "ui": "nue-dynamic-island",
+  "local_llm": "Qwen3.5-0.8B-Q4_K_S",
+  "local_vision": "Qwen3.5-0.8B-mmproj-F16",
   "stt_engine": "moonshine-small-streaming-en-123m",
   "tts_engine": "kokoro-82m-v1.0-int8-10voices",
-  "built_at": "2026-12-20T14:10:00Z"
+  "built_at": "2026-12-20T22:35:00Z"
 }

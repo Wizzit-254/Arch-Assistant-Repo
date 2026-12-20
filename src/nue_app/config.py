@@ -77,6 +77,9 @@ class RuntimePaths:
     backend_dir: Path
     nue_engine_exe: Path
     nue_automation_exe: Path
+    qwen_model_path: Path
+    qwen_mmproj_path: Path
+    nue_vision_exe: Path
 
 
 def _candidate_roots() -> list[Path]:
@@ -149,6 +152,8 @@ def resolve_runtime_paths() -> RuntimePaths:
                 break
 
     exe_suffix = ".exe" if sys.platform == "win32" else ""
+    models_dir = nue_dir / "runtime" / "models"
+    vision_dir = nue_dir / "runtime" / "vision"
     return RuntimePaths(
         root_dir=root_dir,
         nue_dir=nue_dir,
@@ -162,6 +167,9 @@ def resolve_runtime_paths() -> RuntimePaths:
         backend_dir=backend_dir,
         nue_engine_exe=backend_dir / f"nue_engine{exe_suffix}",
         nue_automation_exe=backend_dir / f"nue_automation{exe_suffix}",
+        qwen_model_path=models_dir / "llm" / "Qwen3.5-0.8B-Q4_K_S.gguf",
+        qwen_mmproj_path=models_dir / "llm-vision" / "Qwen3.5-0.8B-mmproj-F16.gguf",
+        nue_vision_exe=vision_dir / f"nue_vision{exe_suffix}",
     )
 
 
@@ -189,7 +197,7 @@ def get_data_dir(override: Optional[str | Path] = None) -> Path:
 
 @dataclass
 class NueSettings:
-    """Persisted user settings for Nue Desktop Assistant (includes all OG HeyNixi pill settings)."""
+    """Persisted user settings for Nue Desktop Assistant (Dynamic Island pill, hotkeys, locked speech & AI)."""
 
     offline_only: bool = False
     kokoro_voice: str = DEFAULT_VOICE_ID
@@ -204,7 +212,7 @@ class NueSettings:
     pill_x: Optional[int] = None
     pill_y: Optional[int] = None
 
-    # OG HeyNixi Trigger & Hotkey settings
+    # Trigger & Hotkey settings
     ptt_key: str = "right ctrl"
     ptt_mode: str = "toggle"  # "toggle" | "hold"
     dictation_key: str = "right alt"
@@ -213,20 +221,24 @@ class NueSettings:
     panel_key: str = "f9"
     write_key: str = "ctrl+alt+w"
 
-    # OG HeyNixi Pill Appearance & Behavior settings
+    # Dynamic Island Pill Appearance & Behavior settings
     hud_rest: bool = True
     hud_character: str = "glow"  # "glow" | "bloub" | "minimal"
+    hud_outfit: str = "none"  # "none" | "headphones" | "shades" | "glasses" | "bow"
+    hud_seasonal: bool = True
     hud_color: str = "#000000"
     hud_eyes: str = "#FFFFFF"
     hud_mascot: bool = True
     hud_hide_fullscreen: bool = True
     hud_music: bool = True
+    now_playing_peek: bool = True
+    teleprompter_wpm: int = 155
     start_with_windows: bool = True
     address_title: str = "sir"  # "sir" | "ma'am" | "none"
     default_browser: str = "zen"
     history_days: int = 30
 
-    schema_version: int = 3
+    schema_version: int = 4
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "NueSettings":
@@ -310,6 +322,15 @@ class NueSettings:
         if hud_char not in ("glow", "bloub", "minimal"):
             hud_char = defaults.hud_character
 
+        hud_outfit = str(raw.get("hud_outfit", defaults.hud_outfit)).strip().lower()
+        if hud_outfit not in ("none", "headphones", "shades", "glasses", "bow"):
+            hud_outfit = defaults.hud_outfit
+
+        try:
+            teleprompter_wpm = max(80, min(320, int(raw.get("teleprompter_wpm", defaults.teleprompter_wpm))))
+        except (TypeError, ValueError):
+            teleprompter_wpm = defaults.teleprompter_wpm
+
         addr = str(raw.get("address_title", defaults.address_title)).strip().lower()
         if addr not in ("sir", "ma'am", "none"):
             addr = defaults.address_title
@@ -341,16 +362,20 @@ class NueSettings:
             write_key=_clean_key(raw.get("write_key"), defaults.write_key),
             hud_rest=bool(raw.get("hud_rest", defaults.hud_rest)),
             hud_character=hud_char,
+            hud_outfit=hud_outfit,
+            hud_seasonal=bool(raw.get("hud_seasonal", defaults.hud_seasonal)),
             hud_color=_clean_hex(raw.get("hud_color"), defaults.hud_color),
             hud_eyes=_clean_hex(raw.get("hud_eyes"), defaults.hud_eyes),
             hud_mascot=bool(raw.get("hud_mascot", defaults.hud_mascot)),
             hud_hide_fullscreen=bool(raw.get("hud_hide_fullscreen", defaults.hud_hide_fullscreen)),
             hud_music=bool(raw.get("hud_music", defaults.hud_music)),
+            now_playing_peek=bool(raw.get("now_playing_peek", defaults.now_playing_peek)),
+            teleprompter_wpm=teleprompter_wpm,
             start_with_windows=bool(raw.get("start_with_windows", defaults.start_with_windows)),
             address_title=addr,
             default_browser=str(raw.get("default_browser", defaults.default_browser)).strip().lower() or defaults.default_browser,
             history_days=history_days,
-            schema_version=3,
+            schema_version=4,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -358,7 +383,7 @@ class NueSettings:
 
 
 def _read_legacy_og_settings(data_dir: Path) -> dict[str, Any]:
-    """Import OG HeyNixi settings from `<data_dir>/config/nue_settings.json` and `config/.env`."""
+    """Import earlier Nue user settings from `<data_dir>/config/nue_settings.json` and `config/.env`."""
     merged: dict[str, Any] = {}
     cfg_dir = data_dir / "config"
 
@@ -471,9 +496,9 @@ class SettingsStore:
                 if not isinstance(raw, dict):
                     raw = {}
                 raw_ver = int(raw.get("schema_version", 1) or 1)
-                needs_migrate = raw_ver < 3
-                if needs_migrate and legacy:
-                    # Fill in OG HeyNixi settings that weren't present in v1/v2
+                needs_migrate = raw_ver < 4
+                if raw_ver < 3 and legacy:
+                    # Fill in earlier Nue pill settings that weren't present in v1/v2
                     combined = dict(legacy)
                     combined.update(raw)
                     # Force opacity from OG if v2 had default 0.96
@@ -547,6 +572,67 @@ class NueDatabase:
 
                 CREATE INDEX IF NOT EXISTS idx_messages_session_created
                     ON messages (session_id, created_at);
+
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    done INTEGER NOT NULL DEFAULT 0,
+                    due_ts REAL,
+                    created_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS notes (
+                    id TEXT PRIMARY KEY,
+                    content TEXT NOT NULL,
+                    tags TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS habits (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    streak INTEGER NOT NULL DEFAULT 0,
+                    last_done_date TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS reminders (
+                    id TEXT PRIMARY KEY,
+                    text TEXT NOT NULL,
+                    trigger_at REAL NOT NULL,
+                    fired INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_reminders_due
+                    ON reminders (fired, trigger_at);
+
+                CREATE TABLE IF NOT EXISTS memories (
+                    id TEXT PRIMARY KEY,
+                    fact TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS routines (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    steps_json TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS dictionary (
+                    wrong_phrase TEXT PRIMARY KEY,
+                    replacement TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS snippets (
+                    trigger_key TEXT PRIMARY KEY,
+                    expansion TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS app_styles (
+                    process_name TEXT PRIMARY KEY,
+                    style TEXT NOT NULL
+                );
                 """
             )
             self._conn.commit()
@@ -627,6 +713,317 @@ class NueDatabase:
         with self._lock:
             self._conn.execute("DELETE FROM messages")
             self._conn.execute("DELETE FROM sessions")
+            self._conn.commit()
+
+    # ── Tasks, Notes, Habits, Reminders, Memories, Routines, Personalization ──
+
+    def add_task(self, title: str, due_ts: Optional[float] = None) -> dict[str, Any]:
+        tid = str(uuid.uuid4())[:8]
+        now = time.time()
+        clean = title.strip()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO tasks (id, title, done, due_ts, created_at) VALUES (?, ?, 0, ?, ?)",
+                (tid, clean, due_ts, now),
+            )
+            self._conn.commit()
+        return {"id": tid, "title": clean, "done": False, "due_ts": due_ts, "created_at": now}
+
+    def list_tasks(self, include_done: bool = False) -> list[dict[str, Any]]:
+        q = "SELECT id, title, done, due_ts, created_at FROM tasks"
+        if not include_done:
+            q += " WHERE done = 0"
+        q += " ORDER BY done ASC, created_at DESC LIMIT 100"
+        with self._lock:
+            rows = self._conn.execute(q).fetchall()
+        return [
+            {"id": r["id"], "title": r["title"], "done": bool(r["done"]), "due_ts": r["due_ts"], "created_at": r["created_at"]}
+            for r in rows
+        ]
+
+    def complete_task(self, query: str) -> Optional[dict[str, Any]]:
+        needle = (query or "").strip().lower()
+        tasks = self.list_tasks(include_done=False)
+        match = None
+        for t in tasks:
+            if t["id"].lower() == needle or needle in t["title"].lower():
+                match = t
+                break
+        if match is None and needle.isdigit():
+            idx = int(needle) - 1
+            if 0 <= idx < len(tasks):
+                match = tasks[idx]
+        if match is None:
+            return None
+        with self._lock:
+            self._conn.execute("UPDATE tasks SET done = 1 WHERE id = ?", (match["id"],))
+            self._conn.commit()
+        match["done"] = True
+        return match
+
+    def delete_task(self, task_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def add_note(self, content: str, tags: str = "") -> dict[str, Any]:
+        nid = str(uuid.uuid4())[:8]
+        now = time.time()
+        clean = content.strip()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO notes (id, content, tags, created_at) VALUES (?, ?, ?, ?)",
+                (nid, clean, tags.strip(), now),
+            )
+            self._conn.commit()
+        return {"id": nid, "content": clean, "tags": tags.strip(), "created_at": now}
+
+    def search_notes(self, query: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        needle = (query or "").strip()
+        with self._lock:
+            if needle:
+                like = f"%{needle}%"
+                rows = self._conn.execute(
+                    "SELECT id, content, tags, created_at FROM notes WHERE content LIKE ? OR tags LIKE ? ORDER BY created_at DESC LIMIT ?",
+                    (like, like, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT id, content, tags, created_at FROM notes ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def track_habit(self, name: str, today_iso: str) -> dict[str, Any]:
+        clean = name.strip()
+        now = time.time()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, name, streak, last_done_date FROM habits WHERE LOWER(name) = LOWER(?)",
+                (clean,),
+            ).fetchone()
+            if row is None:
+                hid = str(uuid.uuid4())[:8]
+                self._conn.execute(
+                    "INSERT INTO habits (id, name, streak, last_done_date, created_at) VALUES (?, ?, 1, ?, ?)",
+                    (hid, clean, today_iso, now),
+                )
+                self._conn.commit()
+                return {"id": hid, "name": clean, "streak": 1, "last_done_date": today_iso, "already_logged": False}
+            if row["last_done_date"] == today_iso:
+                return {"id": row["id"], "name": row["name"], "streak": int(row["streak"]), "last_done_date": today_iso, "already_logged": True}
+            new_streak = int(row["streak"]) + 1
+            self._conn.execute(
+                "UPDATE habits SET streak = ?, last_done_date = ? WHERE id = ?",
+                (new_streak, today_iso, row["id"]),
+            )
+            self._conn.commit()
+            return {"id": row["id"], "name": row["name"], "streak": new_streak, "last_done_date": today_iso, "already_logged": False}
+
+    def list_habits(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, name, streak, last_done_date, created_at FROM habits ORDER BY streak DESC, name ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def add_reminder(self, text: str, trigger_at: float) -> dict[str, Any]:
+        rid = str(uuid.uuid4())[:8]
+        now = time.time()
+        clean = text.strip()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO reminders (id, text, trigger_at, fired, created_at) VALUES (?, ?, ?, 0, ?)",
+                (rid, clean, float(trigger_at), now),
+            )
+            self._conn.commit()
+        return {"id": rid, "text": clean, "trigger_at": float(trigger_at), "fired": False, "created_at": now}
+
+    def list_reminders(self, pending_only: bool = True) -> list[dict[str, Any]]:
+        q = "SELECT id, text, trigger_at, fired, created_at FROM reminders"
+        if pending_only:
+            q += " WHERE fired = 0"
+        q += " ORDER BY trigger_at ASC LIMIT 100"
+        with self._lock:
+            rows = self._conn.execute(q).fetchall()
+        return [
+            {"id": r["id"], "text": r["text"], "trigger_at": float(r["trigger_at"]), "fired": bool(r["fired"]), "created_at": r["created_at"]}
+            for r in rows
+        ]
+
+    def pop_due_reminders(self, now_ts: Optional[float] = None) -> list[dict[str, Any]]:
+        ts = time.time() if now_ts is None else float(now_ts)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, text, trigger_at FROM reminders WHERE fired = 0 AND trigger_at <= ? ORDER BY trigger_at ASC",
+                (ts,),
+            ).fetchall()
+            due = [dict(r) for r in rows]
+            if due:
+                self._conn.executemany(
+                    "UPDATE reminders SET fired = 1 WHERE id = ?",
+                    [(r["id"],) for r in due],
+                )
+                self._conn.commit()
+        return due
+
+    def add_memory(self, fact: str) -> dict[str, Any]:
+        mid = str(uuid.uuid4())[:8]
+        now = time.time()
+        clean = fact.strip()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO memories (id, fact, created_at) VALUES (?, ?, ?)",
+                (mid, clean, now),
+            )
+            self._conn.commit()
+        return {"id": mid, "fact": clean, "created_at": now}
+
+    def list_memories(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, fact, created_at FROM memories ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def forget_memory(self, query: str) -> int:
+        needle = (query or "").strip()
+        if not needle:
+            return 0
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM memories WHERE LOWER(fact) LIKE LOWER(?)", (f"%{needle}%",))
+            self._conn.commit()
+            return int(cur.rowcount)
+
+    def save_routine(self, name: str, steps: list[str]) -> dict[str, Any]:
+        rid = str(uuid.uuid4())[:8]
+        now = time.time()
+        clean = name.strip().lower()
+        steps_clean = [s.strip() for s in steps if s.strip()]
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO routines (id, name, steps_json, created_at) VALUES (?, ?, ?, ?)",
+                (rid, clean, json.dumps(steps_clean, ensure_ascii=False), now),
+            )
+            self._conn.commit()
+        return {"id": rid, "name": clean, "steps": steps_clean, "created_at": now}
+
+    def get_routine(self, name: str) -> Optional[dict[str, Any]]:
+        clean = (name or "").strip().lower()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, name, steps_json, created_at FROM routines WHERE LOWER(name) = ?",
+                (clean,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            steps = json.loads(row["steps_json"])
+        except Exception:
+            steps = []
+        return {"id": row["id"], "name": row["name"], "steps": steps, "created_at": row["created_at"]}
+
+    def list_routines(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT id, name, steps_json, created_at FROM routines ORDER BY name ASC").fetchall()
+        out = []
+        for r in rows:
+            try:
+                steps = json.loads(r["steps_json"])
+            except Exception:
+                steps = []
+            out.append({"id": r["id"], "name": r["name"], "steps": steps, "created_at": r["created_at"]})
+        return out
+
+    def set_dictionary_entry(self, wrong_phrase: str, replacement: str) -> None:
+        w = (wrong_phrase or "").strip()
+        r = (replacement or "").strip()
+        if not w or not r:
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO dictionary (wrong_phrase, replacement) VALUES (?, ?)",
+                (w, r),
+            )
+            self._conn.commit()
+
+    def delete_dictionary_entry(self, wrong_phrase: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM dictionary WHERE wrong_phrase = ?", (wrong_phrase,))
+            self._conn.commit()
+
+    def list_dictionary(self) -> dict[str, str]:
+        with self._lock:
+            rows = self._conn.execute("SELECT wrong_phrase, replacement FROM dictionary ORDER BY wrong_phrase ASC").fetchall()
+        return {str(r["wrong_phrase"]): str(r["replacement"]) for r in rows}
+
+    def set_snippet(self, trigger_key: str, expansion: str) -> None:
+        k = (trigger_key or "").strip().lower()
+        v = (expansion or "").strip()
+        if not k or not v:
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO snippets (trigger_key, expansion) VALUES (?, ?)",
+                (k, v),
+            )
+            self._conn.commit()
+
+    def delete_snippet(self, trigger_key: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM snippets WHERE trigger_key = ?", (trigger_key.strip().lower(),))
+            self._conn.commit()
+
+    def list_snippets(self) -> dict[str, str]:
+        with self._lock:
+            rows = self._conn.execute("SELECT trigger_key, expansion FROM snippets ORDER BY trigger_key ASC").fetchall()
+        return {str(r["trigger_key"]): str(r["expansion"]) for r in rows}
+
+    def set_app_style(self, process_name: str, style: str) -> None:
+        p = (process_name or "").strip().lower()
+        st = (style or "casual").strip().lower()
+        if st not in ("casual", "formal", "code") or not p:
+            return
+        with self._lock:
+            self._conn.execute("INSERT OR REPLACE INTO app_styles (process_name, style) VALUES (?, ?)", (p, st))
+            self._conn.commit()
+
+    def get_app_style(self, process_name: str) -> str:
+        p = (process_name or "").strip().lower()
+        with self._lock:
+            row = self._conn.execute("SELECT style FROM app_styles WHERE process_name = ?", (p,)).fetchone()
+        if row:
+            return str(row["style"])
+        if any(k in p for k in ("code", "cursor", "windsurf", "pycharm", "idea", "terminal", "powershell", "cmd", "wt.exe")):
+            return "code"
+        if any(k in p for k in ("outlook", "thunderbird", "winword", "word")):
+            return "formal"
+        return "casual"
+
+    def export_all_data(self) -> dict[str, Any]:
+        sessions = self.list_sessions(limit=200)
+        convos = []
+        for s in sessions:
+            convos.append({**s, "messages": self.get_messages(s["id"], limit=500)})
+        return {
+            "exported_at": time.time(),
+            "sessions": convos,
+            "tasks": self.list_tasks(include_done=True),
+            "notes": self.search_notes("", limit=500),
+            "habits": self.list_habits(),
+            "reminders": self.list_reminders(pending_only=False),
+            "memories": self.list_memories(limit=500),
+            "routines": self.list_routines(),
+            "dictionary": self.list_dictionary(),
+            "snippets": self.list_snippets(),
+        }
+
+    def clear_all_data(self) -> None:
+        with self._lock:
+            for tbl in ("messages", "sessions", "tasks", "notes", "habits", "reminders", "memories", "routines", "dictionary", "snippets", "app_styles"):
+                self._conn.execute(f"DELETE FROM {tbl}")
             self._conn.commit()
 
     def close(self) -> None:

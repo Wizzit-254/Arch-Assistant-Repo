@@ -161,6 +161,30 @@ class PlatformAdapter(abc.ABC):
         """Return a concise local hardware/battery summary (CPU, RAM, disk, battery)."""
         return ActionResult(ok=False, code="NOT_SUPPORTED", message="System summary is not supported on this adapter.")
 
+    def find_ui_control(self, query: str) -> ActionResult:
+        """Locate a matching UI control in the foreground window and return its bounding box."""
+        return ActionResult(ok=False, code="NOT_SUPPORTED", message="UI element inspection is not supported on this adapter.")
+
+    def click_ui_control(self, query: str) -> ActionResult:
+        """Click a safe UI control in the foreground window by name (blocks destructive/payment buttons)."""
+        return ActionResult(ok=False, code="NOT_SUPPORTED", message="UI element clicking is not supported on this adapter.")
+
+    def fill_ui_field(self, field_query: str, value: str) -> ActionResult:
+        """Focus a matching UI input field in the foreground window and enter text."""
+        return ActionResult(ok=False, code="NOT_SUPPORTED", message="UI field filling is not supported on this adapter.")
+
+    def read_selected_text(self) -> ActionResult:
+        """Read currently highlighted text in the active window while preserving clipboard contents."""
+        return ActionResult(ok=False, code="NOT_SUPPORTED", message="Reading selected text is not supported on this adapter.")
+
+    def read_clipboard_text(self) -> str:
+        """Return current plain-text clipboard contents (used for Teleprompter script loading)."""
+        return ""
+
+    def set_window_exclude_from_capture(self, hwnd: int, exclude: bool) -> bool:
+        """Exclude or include a top-level window handle from desktop screen capture."""
+        return False
+
 
 def _trigrams(s: str) -> set[str]:
     clean = f"  {s.lower().strip()}  "
@@ -1064,6 +1088,218 @@ class WindowsPlatformAdapter(PlatformAdapter):
             return ActionResult(ok=True, code="OK", message=msg)
         except Exception as exc:
             return ActionResult(ok=False, code="SYS_ERR", message=f"Could not read system status: {exc}")
+
+    # ── Enhanced UI Automation, Show-Me-Where-to-Click, Write Mode & Capture Exclusion ──
+
+    _UNSAFE_CLICK_WORDS: tuple[str, ...] = (
+        "buy",
+        "pay",
+        "place order",
+        "checkout",
+        "purchase",
+        "send",
+        "submit",
+        "turn in",
+        "delete",
+        "remove permanently",
+        "publish",
+        "post now",
+        "confirm payment",
+    )
+
+    def _is_unsafe_control_label(self, label: str) -> bool:
+        low = (label or "").strip().lower()
+        return any(w in low for w in self._UNSAFE_CLICK_WORDS)
+
+    def find_ui_control(self, query: str) -> ActionResult:
+        """Locate a UI Automation control matching `query` in the foreground window."""
+        if sys.platform != "win32":
+            return ActionResult(ok=False, code="NOT_SUPPORTED", message="Windows UI Automation requires Windows.")
+        needle = (query or "").strip()
+        if not needle:
+            return ActionResult(ok=False, code="EMPTY", message="Tell me which button or control to find.")
+
+        win = self.inspect_active_window(include_uia_text=False)
+        if win.blocked:
+            return ActionResult(ok=False, code="PRIVACY_BLOCKED", message=f"Blocked for privacy ({win.blocked_reason}).")
+
+        safe_q = needle.replace("'", "''")
+        script = rf"""
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class WinFg {{
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}}
+"@
+$hwnd = [WinFg]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) {{ exit 0 }}
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+if ($null -eq $root) {{ exit 0 }}
+$needle = '{safe_q}'.ToLowerInvariant()
+$cond = [System.Windows.Automation.Condition]::TrueCondition
+$nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+$best = $null
+$bestScore = 0
+$limit = [Math]::Min($nodes.Count, 350)
+for ($i = 0; $i -lt $limit; $i++) {{
+    $n = $nodes.Item($i)
+    $name = $n.Current.Name
+    if ([string]::IsNullOrWhiteSpace($name)) {{ continue }}
+    $low = $name.Trim().ToLowerInvariant()
+    $score = 0
+    if ($low -eq $needle) {{ $score = 100 }}
+    elseif ($low.StartsWith($needle)) {{ $score = 85 }}
+    elseif ($low.Contains($needle)) {{ $score = 70 }}
+    elseif ($needle.Contains($low) -and $low.Length -ge 3) {{ $score = 55 }}
+    if ($score -gt $bestScore) {{
+        $rect = $n.Current.BoundingRectangle
+        if (-not $rect.IsEmpty -and $rect.Width -gt 2 -and $rect.Height -gt 2) {{
+            $bestScore = $score
+            $best = $n
+            if ($score -eq 100) {{ break }}
+        }}
+    }}
+}}
+if ($null -ne $best) {{
+    $r = $best.Current.BoundingRectangle
+    $ct = $best.Current.ControlType.ProgrammaticName
+    Write-Output ("{{0}}|{{1}}|{{2}}|{{3}}|{{4}}|{{5}}" -f [int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height, $best.Current.Name.Replace('|',' '), $ct)
+}}
+"""
+        rc, out, _ = _run_powershell_encoded(script, timeout=5.5)
+        if rc != 0 or not out:
+            return ActionResult(ok=False, code="NOT_FOUND", message=f"Could not find '{needle}' in {win.title or 'the active window'}.")
+        first_line = out.splitlines()[0].strip()
+        parts = first_line.split("|")
+        if len(parts) < 5:
+            return ActionResult(ok=False, code="NOT_FOUND", message=f"Could not locate coordinates for '{needle}'.")
+        try:
+            x, y, w, h = int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3])
+            name = parts[4].strip()
+            ctype = parts[5].strip() if len(parts) > 5 else ""
+        except Exception:
+            return ActionResult(ok=False, code="PARSE_ERR", message=f"Could not parse position for '{needle}'.")
+        return ActionResult(
+            ok=True,
+            code="OK",
+            message=f"Found '{name}' in {win.title or 'active window'}.",
+            data={"x": x, "y": y, "w": w, "h": h, "name": name, "control_type": ctype, "window": win.title},
+        )
+
+    def _click_screen_point(self, cx: int, cy: int) -> None:
+        user32 = ctypes.windll.user32
+        user32.SetCursorPos(int(cx), int(cy))
+        time.sleep(0.03)
+        seq = [
+            _INPUT(type=_INPUT_MOUSE, union=_INPUT_UNION(mi=_MOUSEINPUT(dwFlags=0x0002))),  # LEFTDOWN
+            _INPUT(type=_INPUT_MOUSE, union=_INPUT_UNION(mi=_MOUSEINPUT(dwFlags=0x0004))),  # LEFTUP
+        ]
+        arr = (_INPUT * len(seq))(*seq)
+        user32.SendInput(len(seq), ctypes.byref(arr), ctypes.sizeof(_INPUT))
+
+    def click_ui_control(self, query: str) -> ActionResult:
+        if self._is_unsafe_control_label(query):
+            return ActionResult(
+                ok=False,
+                code="TIER3_BLOCKED",
+                message=f"Safety lock: I never auto-click '{query}' because it can submit, buy, pay, send, or delete. Please review and click it yourself.",
+            )
+        found = self.find_ui_control(query)
+        if not found.ok:
+            return found
+        name = str(found.data.get("name") or query)
+        if self._is_unsafe_control_label(name):
+            return ActionResult(
+                ok=False,
+                code="TIER3_BLOCKED",
+                message=f"Safety lock: I found '{name}', but will not auto-click payment, send, submit, or delete controls.",
+                data=found.data,
+            )
+        cx = int(found.data["x"]) + max(1, int(found.data["w"]) // 2)
+        cy = int(found.data["y"]) + max(1, int(found.data["h"]) // 2)
+        self._click_screen_point(cx, cy)
+        return ActionResult(ok=True, code="OK", message=f"Clicked '{name}'.", data=found.data)
+
+    def fill_ui_field(self, field_query: str, value: str) -> ActionResult:
+        found = self.find_ui_control(field_query)
+        if not found.ok:
+            return found
+        cx = int(found.data["x"]) + max(1, int(found.data["w"]) // 2)
+        cy = int(found.data["y"]) + max(1, int(found.data["h"]) // 2)
+        self._click_screen_point(cx, cy)
+        time.sleep(0.08)
+        ins = self.dictate_text(value)
+        if ins.ok:
+            return ActionResult(ok=True, code="OK", message=f"Filled '{found.data.get('name', field_query)}'.", data=found.data)
+        return ins
+
+    def read_clipboard_text(self) -> str:
+        if sys.platform != "win32":
+            return ""
+        try:
+            import win32clipboard
+            import win32con
+
+            win32clipboard.OpenClipboard()
+            try:
+                if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
+                    return str(win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT) or "")
+            finally:
+                win32clipboard.CloseClipboard()
+        except Exception:
+            pass
+        return ""
+
+    def read_selected_text(self) -> ActionResult:
+        if sys.platform != "win32":
+            return ActionResult(ok=False, code="NOT_SUPPORTED", message="Selection reading requires Windows.")
+        try:
+            import win32clipboard
+            import win32con
+
+            previous_text: Optional[str] = None
+            sentinel = "__NUE_SEL_SENTINEL__"
+            win32clipboard.OpenClipboard()
+            try:
+                if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
+                    previous_text = win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
+                win32clipboard.EmptyClipboard()
+                win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, sentinel)
+            finally:
+                win32clipboard.CloseClipboard()
+
+            self.press_keys("ctrl+c")
+            time.sleep(0.14)
+
+            selected = ""
+            win32clipboard.OpenClipboard()
+            try:
+                if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
+                    val = str(win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT) or "")
+                    if val != sentinel:
+                        selected = val
+                win32clipboard.EmptyClipboard()
+                if previous_text is not None:
+                    win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, previous_text)
+            finally:
+                win32clipboard.CloseClipboard()
+
+            return ActionResult(ok=True, code="OK", message=selected, data={"selected": selected})
+        except Exception as exc:
+            return ActionResult(ok=False, code="SELECTION_ERR", message=f"Could not read selected text: {exc}")
+
+    def set_window_exclude_from_capture(self, hwnd: int, exclude: bool) -> bool:
+        if sys.platform != "win32" or not hwnd:
+            return False
+        try:
+            # WDA_EXCLUDEFROMCAPTURE = 0x00000011 (Windows 10 2004+)
+            affinity = 0x11 if exclude else 0x00
+            return bool(ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(int(hwnd)), ctypes.c_uint(affinity)))
+        except Exception:
+            return False
 
 
 def get_platform_adapter(spotless_base_url: str = "http://127.0.0.1:9332") -> PlatformAdapter:

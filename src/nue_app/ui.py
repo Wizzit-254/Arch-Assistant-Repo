@@ -1,17 +1,20 @@
-"""OG HeyNixi-style Dynamic Island floating pill UI & full Settings for Nue Desktop Assistant.
+"""Dynamic Island floating pill UI & full Settings for Nue Desktop Assistant.
 
 Design:
   - Resting Idle Dock (`hud_rest=True`): Ultra-sleek pure black (`#000000`, customizable)
     Dynamic Island capsule (~116x38 px) docked at top-center (draggable anywhere, remembered)
-    showing ONLY Nue's animated cloud mascot (with customizable eye color) and subtle label.
-  - Hover / Active Pill (~252x44 px): Smoothly reveals the 4 circular micro-controls
+    showing Nue's animated mascot (with customizable eye color, outfits, heart eyes, and
+    music dance) plus live focus badge when active.
+  - Now Playing Strip: Zero-lag native Windows SMTC track/artist/cover/progress + playback buttons.
+  - Hover / Active Pill (~256x44 px): Smoothly reveals circular micro-controls
     (Mic, Dictate, Expand, Settings) and live status / transcript ticker.
   - Unified Expanded Notch (~432 px wide): Drops seamlessly from the pill for typed input,
-    plain-English chat cards (Copy & Narrate), Screen capture button, and Stop.
+    plain-English chat & productivity cards (Copy & Narrate), Screen capture button, and Stop.
+  - Overlays: Teleprompter strip (hidden from screen capture) & Show-Me-Where-to-Click ring.
   - Real global Windows hotkeys (`Right Ctrl` PTT Toggle/Hold, `Right Alt` Dictate,
-    `F1` Command Toggle, `F9` Panel Toggle, `Ctrl+Alt+W` Write) with live rebinding in Settings.
-  - Full OG tabbed Settings dialog (General & Look, Trigger & Hotkeys, Voice & Speech with
-    live Mic Test + 10-voice Kokoro-82M picker, AI & Privacy).
+    `F1` Command Toggle, `F9` Panel Toggle, `Ctrl+Alt+W` Write Mode) with live rebinding.
+  - Locked AI & Speech: Pre-installed Qwen3.5-0.8B (+ Online Kilo) with NO extra model options,
+    and locked Moonshine 123M STT + Kokoro-82M 10-voice TTS with NO engine switchers.
 """
 
 from __future__ import annotations
@@ -45,11 +48,13 @@ from PySide6.QtWidgets import (
     QColorDialog,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMenu,
     QMessageBox,
     QProgressBar,
@@ -74,6 +79,7 @@ from .hotkeys import (
     format_hotkey_label,
     is_foreground_fullscreen,
 )
+from .media_smtc import MediaSMTCObserver, NowPlayingInfo
 from .stt_moonshine import MoonshineSTTEngine, clean_stutters_and_punctuate
 from .tts_kokoro import KokoroTTSEngine, get_voice_spec, voices_by_gender
 
@@ -370,7 +376,7 @@ def _tint_mascot_eyes(pixmap: QPixmap, eye_hex: str) -> QPixmap:
 
 
 class MascotFaceWidget(QLabel):
-    """Displays Nue's animated HeyNixi cloud mascot with customizable character & eye color."""
+    """Displays Nue's animated mascot with customizable character, eye color, outfits, heart-eyes & music dance."""
 
     def __init__(
         self,
@@ -378,6 +384,7 @@ class MascotFaceWidget(QLabel):
         size: int = 28,
         eye_color: str = "#FFFFFF",
         character: str = "glow",
+        outfit: str = "none",
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -385,6 +392,9 @@ class MascotFaceWidget(QLabel):
         self.icon_size = size
         self._eye_color = eye_color
         self._character = character
+        self._outfit = outfit
+        self._dancing = False
+        self._dance_phase = 0
         self.setFixedSize(size, size)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._mood = "idle"
@@ -398,14 +408,72 @@ class MascotFaceWidget(QLabel):
         self._anim_timer.start()
         self.set_mood("idle")
 
-    def set_appearance(self, eye_color: str, character: str) -> None:
-        if eye_color == self._eye_color and character == self._character:
+    def set_appearance(self, eye_color: str, character: str, outfit: str = "none") -> None:
+        if eye_color == self._eye_color and character == self._character and outfit == self._outfit:
             return
         self._eye_color = eye_color
         self._character = character
+        self._outfit = outfit
         self._frames.clear()
         self._load_moods()
         self.set_mood(self._mood)
+
+    def set_dancing(self, dancing: bool) -> None:
+        self._dancing = bool(dancing)
+
+    def _decorate_frame(self, base_pm: QPixmap, mood: str) -> QPixmap:
+        """Overlay optional outfit or heart-eyes expression cleanly via QPainter."""
+        if self._outfit == "none" and mood != "heart":
+            return base_pm
+        pm = QPixmap(base_pm)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        s = float(self.icon_size)
+
+        if mood == "heart":
+            p.setBrush(QColor("#F43F5E"))
+            p.setPen(Qt.PenStyle.NoPen)
+            for cx in (s * 0.34, s * 0.66):
+                cy = s * 0.48
+                r = s * 0.11
+                p.drawEllipse(QRectF(cx - r, cy - r * 0.7, r * 1.15, r * 1.15))
+                p.drawEllipse(QRectF(cx - r * 0.15, cy - r * 0.7, r * 1.15, r * 1.15))
+                path = QPainterPath()
+                path.moveTo(cx - r, cy + r * 0.1)
+                path.lineTo(cx, cy + r * 1.35)
+                path.lineTo(cx + r, cy + r * 0.1)
+                path.closeSubpath()
+                p.drawPath(path)
+
+        if self._outfit == "headphones":
+            pen = QPen(QColor("#E07A5F"), 2.0)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawArc(QRectF(s * 0.10, s * 0.06, s * 0.80, s * 0.62), 0, 180 * 16)
+            p.setBrush(QColor("#E07A5F"))
+            p.drawRoundedRect(QRectF(s * 0.04, s * 0.34, s * 0.15, s * 0.30), 2.5, 2.5)
+            p.drawRoundedRect(QRectF(s * 0.81, s * 0.34, s * 0.15, s * 0.30), 2.5, 2.5)
+        elif self._outfit == "shades":
+            p.setBrush(QColor("#111116"))
+            p.setPen(QPen(QColor("#9CA3AF"), 1.0))
+            p.drawRoundedRect(QRectF(s * 0.16, s * 0.36, s * 0.28, s * 0.20), 2.0, 2.0)
+            p.drawRoundedRect(QRectF(s * 0.56, s * 0.36, s * 0.28, s * 0.20), 2.0, 2.0)
+            p.drawLine(int(s * 0.44), int(s * 0.44), int(s * 0.56), int(s * 0.44))
+        elif self._outfit == "glasses":
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor("#F3F4F6"), 1.3))
+            p.drawEllipse(QRectF(s * 0.16, s * 0.34, s * 0.28, s * 0.26))
+            p.drawEllipse(QRectF(s * 0.56, s * 0.34, s * 0.28, s * 0.26))
+            p.drawLine(int(s * 0.44), int(s * 0.46), int(s * 0.56), int(s * 0.46))
+        elif self._outfit == "bow":
+            p.setBrush(QColor("#FB7185"))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QRectF(s * 0.28, s * 0.04, s * 0.20, s * 0.16))
+            p.drawEllipse(QRectF(s * 0.52, s * 0.04, s * 0.20, s * 0.16))
+            p.drawEllipse(QRectF(s * 0.44, s * 0.07, s * 0.12, s * 0.11))
+
+        p.end()
+        return pm
 
     def _draw_minimal_eyes(self, mood: str) -> QPixmap:
         pm = QPixmap(self.icon_size, self.icon_size)
@@ -422,20 +490,22 @@ class MascotFaceWidget(QLabel):
         p.setBrush(eye_col)
         p.setPen(Qt.PenStyle.NoPen)
         s = float(self.icon_size)
-        p.drawRoundedRect(QRectF(s * 0.24, s * 0.26, s * 0.18, s * 0.46), s * 0.09, s * 0.09)
-        p.drawRoundedRect(QRectF(s * 0.58, s * 0.26, s * 0.18, s * 0.46), s * 0.09, s * 0.09)
+        if mood != "heart":
+            p.drawRoundedRect(QRectF(s * 0.24, s * 0.26, s * 0.18, s * 0.46), s * 0.09, s * 0.09)
+            p.drawRoundedRect(QRectF(s * 0.58, s * 0.26, s * 0.18, s * 0.46), s * 0.09, s * 0.09)
         p.end()
-        return pm
+        return self._decorate_frame(pm, mood)
 
     def _load_moods(self) -> None:
+        all_moods = ("idle", "listening", "thinking", "speaking", "writing", "success", "error", "waiting", "heart")
         if self._character == "minimal":
-            for mood in ("idle", "listening", "thinking", "speaking", "writing", "success", "error", "waiting"):
+            for mood in all_moods:
                 self._frames[mood] = [self._draw_minimal_eyes(mood)]
             return
 
         pack = self.paths.face_pack_dir
         if not pack.is_dir():
-            for mood in ("idle", "listening", "thinking", "speaking", "writing", "success", "error", "waiting"):
+            for mood in all_moods:
                 self._frames[mood] = [self._draw_minimal_eyes(mood)]
             return
 
@@ -448,8 +518,8 @@ class MascotFaceWidget(QLabel):
             if len(pngs) > 24:
                 step = max(1, len(pngs) // 24)
                 pngs = pngs[::step][:24]
-            for p in pngs:
-                pm = QPixmap(str(p))
+            for png in pngs:
+                pm = QPixmap(str(png))
                 if not pm.isNull():
                     scaled = pm.scaled(
                         self.icon_size,
@@ -457,9 +527,11 @@ class MascotFaceWidget(QLabel):
                         Qt.AspectRatioMode.KeepAspectRatio,
                         Qt.TransformationMode.SmoothTransformation,
                     )
-                    pixmaps.append(_tint_mascot_eyes(scaled, self._eye_color))
+                    pixmaps.append(self._decorate_frame(_tint_mascot_eyes(scaled, self._eye_color), mood))
             if pixmaps:
                 self._frames[mood] = pixmaps
+        base_idle = self._frames.get("idle", [self._draw_minimal_eyes("idle")])[0]
+        self._frames["heart"] = [self._decorate_frame(base_idle, "heart")]
 
     def set_mood(self, mood: str) -> None:
         mapped = "writing" if mood == "working" else mood
@@ -478,6 +550,12 @@ class MascotFaceWidget(QLabel):
         if frames and len(frames) > 1:
             self._frame_idx = (self._frame_idx + 1) % len(frames)
             self.setPixmap(frames[self._frame_idx])
+        if self._dancing:
+            self._dance_phase = (self._dance_phase + 1) % 8
+            dy = -2 if self._dance_phase in (1, 2, 5, 6) else 0
+            self.setContentsMargins(0, max(0, dy), 0, max(0, -dy))
+        elif self.contentsMargins().bottom() != 0:
+            self.setContentsMargins(0, 0, 0, 0)
 
 
 class KeybindCaptureButton(QPushButton):
@@ -768,17 +846,179 @@ class Tier3ConfirmDialog(QDialog):
             self.accept()
 
 
+class ClickRingOverlay(QWidget):
+    """Click-through transparent pulsing ring for 'Show me where to click' ('where is X?')."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowTransparentForInput,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self._label = ""
+        self._pulse = 0.0
+        self._anim = QTimer(self)
+        self._anim.setInterval(40)
+        self._anim.timeout.connect(self._tick)
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.setInterval(4200)
+        self._hide_timer.timeout.connect(self._finish)
+
+    def show_target(self, x: int, y: int, w: int, h: int, label: str) -> None:
+        pad = 16
+        self._label = label[:40]
+        self._pulse = 0.0
+        self.setGeometry(x - pad, y - pad, max(36, w) + pad * 2, max(28, h) + pad * 2 + 22)
+        self.show()
+        self.raise_()
+        self._anim.start()
+        self._hide_timer.start()
+
+    def _tick(self) -> None:
+        self._pulse = (self._pulse + 0.14) % (math.pi * 2.0)
+        self.update()
+
+    def _finish(self) -> None:
+        self._anim.stop()
+        self.hide()
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        glow = 0.55 + 0.45 * math.sin(self._pulse)
+        pen = QPen(QColor(224, 122, 95, int(170 + 85 * glow)), 3.0)
+        p.setPen(pen)
+        p.setBrush(QColor(224, 122, 95, int(22 + 28 * glow)))
+        rect = QRectF(8, 8, self.width() - 16, self.height() - 34)
+        p.drawRoundedRect(rect, 10, 10)
+        if self._label:
+            p.setPen(QColor("#F4F1EC"))
+            p.setBrush(QColor(12, 12, 16, 225))
+            tag_rect = QRectF(8, self.height() - 24, min(self.width() - 16, 220), 20)
+            p.drawRoundedRect(tag_rect, 6, 6)
+            p.drawText(tag_rect.adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter, self._label)
+        p.end()
+
+
+class TeleprompterOverlay(QWidget):
+    """Voice-paced floating teleprompter strip excluded from screen capture (click to pause)."""
+
+    closed = Signal()
+
+    def __init__(self, platform_adapter: Any) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool,
+        )
+        self._platform = platform_adapter
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedSize(560, 112)
+        self._paused = False
+        self._scroll_px = 0.0
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(6, 6, 6, 6)
+        frame = QFrame()
+        frame.setStyleSheet(
+            "QFrame { background-color: rgba(8, 8, 12, 232); border: 1px solid #2E2E38; border-radius: 16px; }"
+        )
+        fl = QVBoxLayout(frame)
+        fl.setContentsMargins(14, 8, 12, 8)
+        fl.setSpacing(4)
+
+        hdr = QHBoxLayout()
+        self._badge = QLabel("Teleprompter · Hidden from screen capture · Click to pause")
+        self._badge.setStyleSheet("color: #9F9A93; font-size: 10.5px; background: transparent; border: none;")
+        hdr.addWidget(self._badge, 1)
+        close_btn = QPushButton("Close")
+        close_btn.setStyleSheet(
+            "QPushButton { background:#23232C; color:#F4F1EC; border:1px solid #3A3A46; border-radius:6px; padding:2px 8px; font-size:11px; }"
+        )
+        close_btn.clicked.connect(self.stop_prompter)
+        hdr.addWidget(close_btn)
+        fl.addLayout(hdr)
+
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setStyleSheet("background: transparent; border: none;")
+        self._text_lbl = QLabel("")
+        self._text_lbl.setWordWrap(True)
+        self._text_lbl.setStyleSheet("color: #F4F1EC; font-size: 16px; font-weight: 500; background: transparent; border: none;")
+        self._scroll.setWidget(self._text_lbl)
+        fl.addWidget(self._scroll, 1)
+        lay.addWidget(frame)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(45)
+        self._timer.timeout.connect(self._advance)
+
+    def start_script(self, script_text: str, wpm: int = 155) -> None:
+        self._text_lbl.setText(script_text.strip())
+        self._paused = False
+        self._scroll_px = 0.0
+        self._px_per_tick = max(0.35, min(2.4, (wpm / 155.0) * 0.75))
+        self._scroll.verticalScrollBar().setValue(0)
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            self.move(geo.center().x() - self.width() // 2, geo.top() + 54)
+        self.show()
+        try:
+            self._platform.set_window_exclude_from_capture(int(self.winId()), True)
+        except Exception:
+            pass
+        self._timer.start()
+
+    def stop_prompter(self) -> None:
+        self._timer.stop()
+        self.hide()
+        self.closed.emit()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        self._paused = not self._paused
+        self._badge.setText(
+            "Teleprompter · PAUSED (click to resume)"
+            if self._paused
+            else "Teleprompter · Hidden from screen capture · Click to pause"
+        )
+        event.accept()
+
+    def _advance(self) -> None:
+        if self._paused:
+            return
+        bar = self._scroll.verticalScrollBar()
+        if bar.maximum() <= 0:
+            return
+        self._scroll_px += self._px_per_tick
+        if int(self._scroll_px) >= bar.maximum():
+            bar.setValue(bar.maximum())
+            self._paused = True
+            self._badge.setText("Teleprompter · Finished")
+        else:
+            bar.setValue(int(self._scroll_px))
+
+
 class SettingsDialog(QDialog):
-    """OG HeyNixi-style tabbed Settings dialog with real working Keybinds, Look, Mic Test, and 10 Kokoro Voices."""
+    """Nue tabbed Settings dialog (Look & Outfits, Hotkeys, Locked Voice & Speech, Dictation, Locked AI & Privacy, System Check)."""
 
     history_cleared = Signal()
     _mic_level_signal = Signal(int, str)
+    _syscheck_ready = Signal(str)
 
     def __init__(
         self,
         settings_store: SettingsStore,
+        db: NueDatabase,
         tts_engine: KokoroTTSEngine,
         hotkey_mgr: GlobalHotkeyManager,
+        agent: DesktopAgent,
         on_clear_history,
         on_reset_position,
         on_live_opacity,
@@ -786,8 +1026,10 @@ class SettingsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.settings_store = settings_store
+        self.db = db
         self.tts_engine = tts_engine
         self.hotkey_mgr = hotkey_mgr
+        self.agent = agent
         self._on_clear_history = on_clear_history
         self._on_reset_position = on_reset_position
         self._on_live_opacity = on_live_opacity
@@ -799,9 +1041,10 @@ class SettingsDialog(QDialog):
         self._test_pipeline: Optional[AudioCapturePipeline] = None
 
         self.setWindowTitle(f"{APP_NAME} Settings")
-        self.setMinimumSize(540, 620)
+        self.setMinimumSize(580, 640)
         self.setStyleSheet(_build_pill_stylesheet(s.hud_color))
         self._mic_level_signal.connect(self._on_mic_test_level)
+        self._syscheck_ready.connect(self._on_syscheck_output)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
@@ -809,9 +1052,11 @@ class SettingsDialog(QDialog):
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_general_tab(s), "General && Look")
-        self.tabs.addTab(self._build_hotkeys_tab(s), "Trigger && Hotkeys")
-        self.tabs.addTab(self._build_voice_tab(s), "Voice && Speech")
+        self.tabs.addTab(self._build_hotkeys_tab(s), "Hotkeys")
+        self.tabs.addTab(self._build_voice_tab(s), "Voice")
+        self.tabs.addTab(self._build_dictation_tab(s), "Dictation")
         self.tabs.addTab(self._build_privacy_tab(s), "AI && Privacy")
+        self.tabs.addTab(self._build_syscheck_tab(), "System Check")
         root.addWidget(self.tabs, 1)
 
         footer = QHBoxLayout()
@@ -831,7 +1076,7 @@ class SettingsDialog(QDialog):
         sc.setWidget(inner)
         return sc
 
-    # ── Tab 1: General & Look (OG HeyNixi pill appearance & behavior) ──
+    # ── Tab 1: General & Look (Dynamic Island pill appearance & behavior) ──
     def _build_general_tab(self, s: NueSettings) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -851,15 +1096,27 @@ class SettingsDialog(QDialog):
 
         # Character style
         char_row = QHBoxLayout()
-        char_row.addWidget(QLabel("Mascot Character:"))
+        char_row.addWidget(QLabel("Mascot Style:"))
         self._char_combo = QComboBox()
-        for val, label in [("glow", "Glow (OG Cloud)"), ("bloub", "Bloub"), ("minimal", "Minimal Eyes")]:
+        for val, label in [("glow", "Nue Cloud"), ("bloub", "Bloub"), ("minimal", "Minimal Eyes")]:
             self._char_combo.addItem(label, val)
         idx = self._char_combo.findData(s.hud_character)
         if idx >= 0:
             self._char_combo.setCurrentIndex(idx)
         char_row.addWidget(self._char_combo, 1)
         ll.addLayout(char_row)
+
+        # Mascot outfit
+        out_row = QHBoxLayout()
+        out_row.addWidget(QLabel("Mascot Outfit:"))
+        self._outfit_combo = QComboBox()
+        for val, label in [("none", "None"), ("headphones", "Headphones"), ("shades", "Shades"), ("glasses", "Glasses"), ("bow", "Bow")]:
+            self._outfit_combo.addItem(label, val)
+        oidx = self._outfit_combo.findData(s.hud_outfit)
+        if oidx >= 0:
+            self._outfit_combo.setCurrentIndex(oidx)
+        out_row.addWidget(self._outfit_combo, 1)
+        ll.addLayout(out_row)
 
         # Pill & Eye Colors
         col_row = QHBoxLayout()
@@ -902,9 +1159,13 @@ class SettingsDialog(QDialog):
         self._fullscreen_chk.setChecked(s.hud_hide_fullscreen)
         ll.addWidget(self._fullscreen_chk)
 
-        self._music_chk = QCheckBox("Show Now Playing music controls in pill")
+        self._music_chk = QCheckBox("Show Now Playing music controls & mascot dance in pill")
         self._music_chk.setChecked(s.hud_music)
         ll.addWidget(self._music_chk)
+
+        self._peek_chk = QCheckBox("Briefly peek Now Playing when a new song starts")
+        self._peek_chk.setChecked(s.now_playing_peek)
+        ll.addWidget(self._peek_chk)
 
         pos_row = QHBoxLayout()
         reset_pos_btn = QPushButton("Reset Pill to Top-Center")
@@ -1031,7 +1292,7 @@ class SettingsDialog(QDialog):
         self._write_btn = _kb_row("Quick Write / Ask Shortcut:", s.write_key)
 
         reset_kb_row = QHBoxLayout()
-        reset_kb_btn = QPushButton("Restore OG Default Keybinds")
+        reset_kb_btn = QPushButton("Restore Default Keybinds")
         reset_kb_btn.clicked.connect(self._reset_default_keybinds)
         reset_kb_row.addWidget(reset_kb_btn)
         reset_kb_row.addStretch(1)
@@ -1055,9 +1316,13 @@ class SettingsDialog(QDialog):
         ml.setContentsMargins(14, 12, 14, 12)
         ml.setSpacing(10)
 
-        mh = QLabel("Microphone & Speech Recognition (Moonshine 123M Offline)")
+        mh = QLabel("Microphone & Offline Speech Recognition")
         mh.setStyleSheet("font-size: 13.5px; font-weight: 700;")
         ml.addWidget(mh)
+
+        locked_stt = QLabel("Built-in STT Engine: Moonshine English Small Streaming (123M) — Offline, pre-configured.")
+        locked_stt.setStyleSheet("color: #9F9A93; font-size: 11px;")
+        ml.addWidget(locked_stt)
 
         mic_row = QHBoxLayout()
         mic_row.addWidget(QLabel("Microphone:"))
@@ -1121,9 +1386,13 @@ class SettingsDialog(QDialog):
         vlay.setContentsMargins(14, 12, 14, 12)
         vlay.setSpacing(6)
 
-        vh = QLabel("Voice Narration (Offline Kokoro-82M)")
+        vh = QLabel("Voice Response (Built-in Offline Kokoro-82M)")
         vh.setStyleSheet("font-size: 13.5px; font-weight: 700;")
         vlay.addWidget(vh)
+
+        locked_tts = QLabel("Built-in TTS Engine: Kokoro-82M (int8 ONNX) — Offline, pre-configured.")
+        locked_tts.setStyleSheet("color: #9F9A93; font-size: 11px;")
+        vlay.addWidget(locked_tts)
 
         self._speak_chk = QCheckBox("Read out AI replies automatically as soon as they finish")
         self._speak_chk.setChecked(s.speak_replies)
@@ -1172,7 +1441,124 @@ class SettingsDialog(QDialog):
         lay.addStretch(1)
         return self._wrap_scroll(w)
 
-    # ── Tab 4: AI Mode & Privacy ──
+    # ── Tab 4: Dictation Personalization (Dictionary & Snippets) ──
+    def _build_dictation_tab(self, s: NueSettings) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(12)
+
+        # Personal Dictionary Card
+        dict_card = QFrame()
+        dict_card.setObjectName("SettingsCard")
+        dl = QVBoxLayout(dict_card)
+        dl.setContentsMargins(14, 12, 14, 12)
+        dl.setSpacing(8)
+        dh = QLabel("Personal Dictionary (Auto-Replace Misheard Words)")
+        dh.setStyleSheet("font-size: 13.5px; font-weight: 700;")
+        dl.addWidget(dh)
+
+        d_add = QHBoxLayout()
+        self._dict_wrong_in = QLineEdit()
+        self._dict_wrong_in.setPlaceholderText("Spoken / misheard word (e.g. new)")
+        self._dict_repl_in = QLineEdit()
+        self._dict_repl_in.setPlaceholderText("Correct spelling (e.g. Nue)")
+        d_btn = QPushButton("Add")
+        d_btn.setObjectName("SmallActionBtn")
+        d_btn.clicked.connect(self._add_dict_entry)
+        d_add.addWidget(self._dict_wrong_in, 1)
+        d_add.addWidget(self._dict_repl_in, 1)
+        d_add.addWidget(d_btn)
+        dl.addLayout(d_add)
+
+        self._dict_list = QListWidget()
+        self._dict_list.setMaximumHeight(120)
+        self._dict_list.setStyleSheet("background:#151519; border:1px solid #2A2A32; border-radius:8px; padding:4px;")
+        dl.addWidget(self._dict_list)
+
+        d_rm = QPushButton("Remove Selected Word")
+        d_rm.setObjectName("SmallActionBtn")
+        d_rm.clicked.connect(self._remove_dict_entry)
+        dl.addWidget(d_rm, 0, Qt.AlignmentFlag.AlignLeft)
+        lay.addWidget(dict_card)
+
+        # Voice Snippets Card
+        snip_card = QFrame()
+        snip_card.setObjectName("SettingsCard")
+        sl = QVBoxLayout(snip_card)
+        sl.setContentsMargins(14, 12, 14, 12)
+        sl.setSpacing(8)
+        sh = QLabel("Voice Snippets (Say 'insert <trigger>' while dictating)")
+        sh.setStyleSheet("font-size: 13.5px; font-weight: 700;")
+        sl.addWidget(sh)
+
+        s_add = QHBoxLayout()
+        self._snip_key_in = QLineEdit()
+        self._snip_key_in.setPlaceholderText("Trigger (e.g. my email)")
+        self._snip_val_in = QLineEdit()
+        self._snip_val_in.setPlaceholderText("Text to insert")
+        s_btn = QPushButton("Add")
+        s_btn.setObjectName("SmallActionBtn")
+        s_btn.clicked.connect(self._add_snippet_entry)
+        s_add.addWidget(self._snip_key_in, 1)
+        s_add.addWidget(self._snip_val_in, 1)
+        s_add.addWidget(s_btn)
+        sl.addLayout(s_add)
+
+        self._snip_list = QListWidget()
+        self._snip_list.setMaximumHeight(120)
+        self._snip_list.setStyleSheet("background:#151519; border:1px solid #2A2A32; border-radius:8px; padding:4px;")
+        sl.addWidget(self._snip_list)
+
+        s_rm = QPushButton("Remove Selected Snippet")
+        s_rm.setObjectName("SmallActionBtn")
+        s_rm.clicked.connect(self._remove_snippet_entry)
+        sl.addWidget(s_rm, 0, Qt.AlignmentFlag.AlignLeft)
+        lay.addWidget(snip_card)
+
+        self._refresh_dict_and_snippets()
+        lay.addStretch(1)
+        return self._wrap_scroll(w)
+
+    def _refresh_dict_and_snippets(self) -> None:
+        self._dict_list.clear()
+        for k, v in self.db.list_dictionary().items():
+            self._dict_list.addItem(f"{k}  →  {v}")
+        self._snip_list.clear()
+        for k, v in self.db.list_snippets().items():
+            self._snip_list.addItem(f"{k}  →  {v}")
+
+    def _add_dict_entry(self) -> None:
+        w = self._dict_wrong_in.text().strip()
+        r = self._dict_repl_in.text().strip()
+        if w and r:
+            self.db.set_dictionary_entry(w, r)
+            self._dict_wrong_in.clear()
+            self._dict_repl_in.clear()
+            self._refresh_dict_and_snippets()
+
+    def _remove_dict_entry(self) -> None:
+        item = self._dict_list.currentItem()
+        if item and "  →  " in item.text():
+            self.db.delete_dictionary_entry(item.text().split("  →  ", 1)[0])
+            self._refresh_dict_and_snippets()
+
+    def _add_snippet_entry(self) -> None:
+        k = self._snip_key_in.text().strip()
+        v = self._snip_val_in.text().strip()
+        if k and v:
+            self.db.set_snippet(k, v)
+            self._snip_key_in.clear()
+            self._snip_val_in.clear()
+            self._refresh_dict_and_snippets()
+
+    def _remove_snippet_entry(self) -> None:
+        item = self._snip_list.currentItem()
+        if item and "  →  " in item.text():
+            self.db.delete_snippet(item.text().split("  →  ", 1)[0])
+            self._refresh_dict_and_snippets()
+
+    # ── Tab 5: AI Mode & Privacy (Locked Qwen3.5-0.8B Local + Online Kilo) ──
     def _build_privacy_tab(self, s: NueSettings) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -1189,7 +1575,14 @@ class SettingsDialog(QDialog):
         h.setStyleSheet("font-size: 13.5px; font-weight: 700;")
         cl.addWidget(h)
 
-        self._offline_chk = QCheckBox("Offline-Only Mode (block cloud Kilo model & force local Ollama)")
+        model_info = QLabel(
+            "Pre-installed Local Model: Qwen3.5-0.8B (Text + Vision, offline)\n"
+            "Online Model: Kilo Code gateway (used automatically when Wi-Fi is connected)"
+        )
+        model_info.setStyleSheet("color: #B9B3AA; font-size: 11.5px; background:#141418; padding:8px; border-radius:8px;")
+        cl.addWidget(model_info)
+
+        self._offline_chk = QCheckBox("Offline-Only Mode (zero internet egress — use pre-installed Qwen3.5-0.8B only)")
         self._offline_chk.setChecked(s.offline_only)
         cl.addWidget(self._offline_chk)
 
@@ -1203,7 +1596,11 @@ class SettingsDialog(QDialog):
         cl.addLayout(hist_row)
 
         clear_row = QHBoxLayout()
-        clear_btn = QPushButton("Clear Nue Conversation History")
+        export_btn = QPushButton("Export All Data (JSON)")
+        export_btn.clicked.connect(self._handle_export_data)
+        clear_row.addWidget(export_btn)
+
+        clear_btn = QPushButton("Clear All Nue Data")
         clear_btn.clicked.connect(self._handle_clear_history)
         clear_row.addWidget(clear_btn)
         clear_row.addStretch(1)
@@ -1212,6 +1609,77 @@ class SettingsDialog(QDialog):
         lay.addWidget(card)
         lay.addStretch(1)
         return self._wrap_scroll(w)
+
+    def _handle_export_data(self) -> None:
+        import json as _json
+
+        path, _ = QFileDialog.getSaveFileName(self, "Export Nue Data", "nue_export.json", "JSON Files (*.json)")
+        if not path:
+            return
+        try:
+            Path(path).write_text(_json.dumps(self.db.export_all_data(), indent=2, ensure_ascii=False), encoding="utf-8")
+            QMessageBox.information(self, "Export Complete", f"Saved Nue data to:\n{path}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Export Failed", f"Could not export data: {exc}")
+
+    # ── Tab 6: System Check ──
+    def _build_syscheck_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(10)
+
+        card = QFrame()
+        card.setObjectName("SettingsCard")
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(14, 12, 14, 12)
+        cl.setSpacing(10)
+
+        h = QLabel("System Check — Speech, Local Qwen3.5-0.8B, Online & Hotkeys")
+        h.setStyleSheet("font-size: 13.5px; font-weight: 700;")
+        cl.addWidget(h)
+
+        self._syscheck_btn = QPushButton("Run System Check")
+        self._syscheck_btn.setProperty("primary", True)
+        self._syscheck_btn.clicked.connect(self._run_system_check)
+        cl.addWidget(self._syscheck_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+        self._syscheck_lbl = QLabel("Click 'Run System Check' to verify all local engines and hotkeys.")
+        self._syscheck_lbl.setWordWrap(True)
+        self._syscheck_lbl.setStyleSheet("color: #D8D3CC; font-family: Consolas, monospace; font-size: 11.5px; background:#141418; padding:10px; border-radius:8px;")
+        cl.addWidget(self._syscheck_lbl)
+
+        lay.addWidget(card)
+        lay.addStretch(1)
+        return self._wrap_scroll(w)
+
+    def _run_system_check(self) -> None:
+        self._syscheck_btn.setEnabled(False)
+        self._syscheck_lbl.setText("Checking microphone, Moonshine 123M, Kokoro-82M, Qwen3.5-0.8B, and Online Kilo...")
+
+        def _worker() -> None:
+            p = self.agent.bridge.paths
+            mics = list_input_devices()
+            qwen_ok = self.agent.bridge.local_qwen.model_available
+            qwen_live = self.agent.bridge.local_qwen.is_healthy(timeout=0.5)
+            vis_ok = self.agent.bridge.local_qwen.vision_available
+            eng_live = self.agent.bridge.is_engine_healthy(timeout=0.5)
+            lines = [
+                f"[{'OK' if mics else 'WARN'}] Microphone devices detected: {len(mics)}",
+                f"[{'OK' if p.moonshine_dir.is_dir() else 'MISSING'}] Offline STT: Moonshine English Small Streaming (123M)",
+                f"[{'OK' if p.kokoro_dir.is_dir() else 'MISSING'}] Offline TTS: Kokoro-82M (10 English voices)",
+                f"[{'OK' if qwen_ok else 'MISSING'}] Pre-installed Local LLM: Qwen3.5-0.8B ({'Running' if qwen_live else 'Ready on demand'})",
+                f"[{'OK' if vis_ok else 'WARN'}] Local Screen Vision: Qwen3.5-0.8B mmproj",
+                f"[{'OK' if eng_live else 'OFFLINE'}] Online Gateway: Kilo Code ({self.agent.bridge.mode_label})",
+                f"[OK] Global Hotkeys: PTT={format_hotkey_label(self.settings_store.settings.ptt_key)} | Dictate={format_hotkey_label(self.settings_store.settings.dictation_key)} | Write={format_hotkey_label(self.settings_store.settings.write_key)}",
+            ]
+            self._syscheck_ready.emit("\n".join(lines))
+
+        threading.Thread(target=_worker, name="nue-syscheck", daemon=True).start()
+
+    def _on_syscheck_output(self, report: str) -> None:
+        self._syscheck_lbl.setText(report)
+        self._syscheck_btn.setEnabled(True)
 
     @staticmethod
     def _style_swatch(btn: QPushButton, hex_col: str) -> None:
@@ -1326,11 +1794,13 @@ class SettingsDialog(QDialog):
             write_key=self._write_btn.spec(),
             hud_rest=self._rest_chk.isChecked(),
             hud_character=str(self._char_combo.currentData()),
+            hud_outfit=str(self._outfit_combo.currentData()),
             hud_color=self._hud_color,
             hud_eyes=self._hud_eyes,
             hud_mascot=self._mascot_chk.isChecked(),
             hud_hide_fullscreen=self._fullscreen_chk.isChecked(),
             hud_music=self._music_chk.isChecked(),
+            now_playing_peek=self._peek_chk.isChecked(),
             start_with_windows=self._startup_chk.isChecked(),
             address_title=str(self._addr_combo.currentData()),
             default_browser=str(self._browser_combo.currentData()),
@@ -1352,7 +1822,7 @@ class SettingsDialog(QDialog):
 
 
 class NueWindow(QWidget):
-    """OG HeyNixi-style Dynamic Island floating pill companion window."""
+    """Dynamic Island floating pill companion window for Nue Desktop Assistant."""
 
     partial_received = Signal(str)
     final_received = Signal(str)
@@ -1365,9 +1835,14 @@ class NueWindow(QWidget):
     tier3_requested = Signal(object, object)
     hotkey_pressed = Signal(str)
     hotkey_released = Signal(str)
+    media_updated = Signal(object, bool)  # (NowPlayingInfo, track_changed)
+    highlight_requested = Signal(int, int, int, int, str)
+    teleprompter_requested = Signal(bool, str)
+    focus_ticked = Signal(object)
+    reminder_triggered = Signal(object)
 
     IDLE_DOCK_WIDTH = 116
-    ACTIVE_PILL_WIDTH = 256
+    ACTIVE_PILL_WIDTH = 264
     EXPANDED_WIDTH = 432
 
     def __init__(
@@ -1389,7 +1864,9 @@ class NueWindow(QWidget):
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION}")
         self.setStyleSheet(_build_pill_stylesheet(s.hud_color))
 
-        icon_path = self.paths.brand_dir / "notch-mark.png"
+        icon_path = self.paths.brand_dir / "Nue.ico"
+        if not icon_path.is_file():
+            icon_path = self.paths.brand_dir / "nue-icon.png"
         if icon_path.is_file():
             self.setWindowIcon(QIcon(str(icon_path)))
 
@@ -1405,19 +1882,45 @@ class NueWindow(QWidget):
             on_action_state=lambda active, label: self.action_state_changed.emit(active, label),
             on_screen_capture_state=lambda active: self.capture_state_changed.emit(active),
             tier3_prompt_callback=self._prompt_tier3_blocking,
+            on_highlight_rect=lambda x, y, w, h, lbl: self.highlight_requested.emit(x, y, w, h, lbl),
+            on_teleprompter=lambda active, txt: self.teleprompter_requested.emit(active, txt),
+            on_focus_tick=lambda st: self.focus_ticked.emit(st),
+            on_reminder_due=lambda item: self.reminder_triggered.emit(item),
         )
 
         self._stt_session_gen: int = 0
         self._listening = False
         self._dictate_mode = False
+        self._write_mode = False
         self._expanded = False
         self._hovered = False
         self._speaking = False
         self._working = False
+        self._media_peeking = False
+        self._now_playing = NowPlayingInfo()
         self._hidden_for_fullscreen = False
         self._drag_pos: Optional[QPoint] = None
         self._last_esc_ts = 0.0
         self._tier3_result: dict[str, bool] = {}
+        self._last_mcp_toast_ts = 0.0
+
+        # Zero-lag background Windows SMTC Now Playing observer
+        self.media_observer = MediaSMTCObserver(
+            on_update=lambda info, changed: self.media_updated.emit(info, changed),
+            poll_interval_s=1.5,
+        )
+
+        # Peek auto-hide timer for new-song notifications
+        self._media_peek_timer = QTimer(self)
+        self._media_peek_timer.setSingleShot(True)
+        self._media_peek_timer.setInterval(4000)
+        self._media_peek_timer.timeout.connect(self._end_media_peek)
+
+        # Heart-eyes mood revert timer
+        self._heart_timer = QTimer(self)
+        self._heart_timer.setSingleShot(True)
+        self._heart_timer.setInterval(3000)
+        self._heart_timer.timeout.connect(lambda: self.mascot.set_mood("listening" if self._listening else "idle"))
 
         # Utterance continuation buffer: merges speech resumed within 480 ms after a pause/stutter
         self._pending_utterance_parts: list[str] = []
@@ -1451,6 +1954,8 @@ class NueWindow(QWidget):
 
         self.safety_overlay = ActionSafetyOverlay()
         self.safety_overlay.stop_requested.connect(self._handle_stop)
+        self.click_ring = ClickRingOverlay()
+        self.teleprompter = TeleprompterOverlay(self.agent.platform)
 
         self._build_ui()
         self._build_tray()
@@ -1459,14 +1964,21 @@ class NueWindow(QWidget):
         self._apply_all_settings(initial=True)
         self._restore_or_center_position()
 
-        # Fullscreen auto-hide watcher (1 s)
+        # Fullscreen auto-hide watcher (1 s) + MCP toast poller (1.5 s)
         self._fs_timer = QTimer(self)
         self._fs_timer.setInterval(1000)
         self._fs_timer.timeout.connect(self._check_fullscreen_hide)
         self._fs_timer.start()
 
-        # Start global hotkeys + pre-warm Kokoro-82M TTS and `nue_engine`
+        self._mcp_toast_timer = QTimer(self)
+        self._mcp_toast_timer.setInterval(1500)
+        self._mcp_toast_timer.timeout.connect(self._poll_mcp_toast)
+        self._mcp_toast_timer.start()
+
+        # Start global hotkeys, reminders, SMTC observer, Kokoro-82M TTS, and Qwen3.5-0.8B/Kilo warmup
         self.hotkey_mgr.start()
+        self.agent.start_background_services()
+        self.media_observer.start()
         self.tts.warm_up_async()
         self.agent.warm_up_backend_async(on_status=lambda lbl: self.mode_status_changed.emit(lbl))
 
@@ -1502,6 +2014,7 @@ class NueWindow(QWidget):
             size=26,
             eye_color=s.hud_eyes,
             character=s.hud_character,
+            outfit=s.hud_outfit,
         )
         prow.addWidget(self.mascot)
 
@@ -1509,6 +2022,13 @@ class NueWindow(QWidget):
         self.pill_label.setStyleSheet("font-weight: 600; font-size: 12.5px; color: #F4F1EC;")
         self.pill_label.setCursor(Qt.CursorShape.PointingHandCursor)
         prow.addWidget(self.pill_label, 1)
+
+        self.focus_badge = QLabel("")
+        self.focus_badge.setStyleSheet(
+            "background:#1F2A28; color:#52C4B6; border:1px solid #2A9D8F; border-radius:7px; padding:1px 6px; font-size:10.5px; font-weight:700;"
+        )
+        self.focus_badge.hide()
+        prow.addWidget(self.focus_badge)
 
         self.capture_badge = QLabel("●")
         self.capture_badge.setToolTip("Reading active window")
@@ -1560,6 +2080,44 @@ class NueWindow(QWidget):
 
         prow.addWidget(self.controls_box)
         shell_lay.addWidget(self.pill_strip)
+
+        # ── Compact Now Playing Music Bar (zero-lag WinRT SMTC) ──
+        self.music_bar = QWidget()
+        self.music_bar.setFixedHeight(42)
+        mrow = QHBoxLayout(self.music_bar)
+        mrow.setContentsMargins(10, 2, 10, 6)
+        mrow.setSpacing(7)
+
+        self.music_cover = QLabel()
+        self.music_cover.setFixedSize(26, 26)
+        self.music_cover.setStyleSheet("background:#181820; border-radius:6px; border:1px solid #2A2A34;")
+        mrow.addWidget(self.music_cover)
+
+        minfo_col = QVBoxLayout()
+        minfo_col.setContentsMargins(0, 0, 0, 0)
+        minfo_col.setSpacing(2)
+        self.music_title = QLabel("")
+        self.music_title.setStyleSheet("font-size: 11px; font-weight: 600; color: #F4F1EC;")
+        minfo_col.addWidget(self.music_title)
+        self.music_prog = QProgressBar()
+        self.music_prog.setRange(0, 100)
+        self.music_prog.setValue(0)
+        self.music_prog.setFixedHeight(3)
+        self.music_prog.setTextVisible(False)
+        self.music_prog.setStyleSheet(
+            "QProgressBar { background:#23232A; border:none; border-radius:1px; } QProgressBar::chunk { background:#E07A5F; }"
+        )
+        minfo_col.addWidget(self.music_prog)
+        mrow.addLayout(minfo_col, 1)
+
+        for lbl, act in (("⏮", "previous"), ("⏯", "toggle"), ("⏭", "next")):
+            b = QPushButton(lbl)
+            b.setObjectName("SmallActionBtn")
+            b.setFixedSize(24, 22)
+            b.clicked.connect(lambda _=False, a=act: self.media_observer.send_command(a))
+            mrow.addWidget(b)
+        self.music_bar.hide()
+        shell_lay.addWidget(self.music_bar)
 
         # ── Unified Expanded Notch Body ──
         self.drawer = QWidget()
@@ -1650,6 +2208,11 @@ class NueWindow(QWidget):
         self.tier3_requested.connect(self._show_tier3_dialog_ui)
         self.hotkey_pressed.connect(self._on_global_hotkey_press)
         self.hotkey_released.connect(self._on_global_hotkey_release)
+        self.media_updated.connect(self._on_media_updated_ui)
+        self.highlight_requested.connect(self._on_highlight_rect_ui)
+        self.teleprompter_requested.connect(self._on_teleprompter_ui)
+        self.focus_ticked.connect(self._on_focus_tick_ui)
+        self.reminder_triggered.connect(self._on_reminder_due_ui)
 
     # ── Hover & OG Dynamic Island Morphing ──
     def enterEvent(self, event: QEvent) -> None:
@@ -1675,12 +2238,21 @@ class NueWindow(QWidget):
             or self._hovered
             or self._listening
             or self._dictate_mode
+            or self._write_mode
             or self._speaking
             or self._working
+            or self._media_peeking
             or (not s.hud_rest)
         )
+        show_music = bool(
+            s.hud_music
+            and self._now_playing.active
+            and (self._expanded or self._hovered or self._media_peeking)
+        )
+        self.music_bar.setVisible(show_music)
         self.controls_box.setVisible(show_controls)
         self.mascot.setVisible(s.hud_mascot)
+        self.mascot.set_dancing(bool(s.hud_music and self._now_playing.playing))
         self.pill_strip.setFixedHeight(44 if show_controls else 38)
         self.shell.setProperty("activeStrip", show_controls and not self._expanded)
         self.shell.setProperty("expanded", self._expanded)
@@ -1688,10 +2260,10 @@ class NueWindow(QWidget):
 
         if self._expanded:
             target_w = self.EXPANDED_WIDTH + 20
-        elif show_controls:
+        elif show_controls or show_music:
             target_w = self.ACTIVE_PILL_WIDTH + 20
         else:
-            target_w = self.IDLE_DOCK_WIDTH + 20
+            target_w = (self.IDLE_DOCK_WIDTH + (44 if self.focus_badge.isVisible() else 0)) + 20
 
         if old_w != target_w:
             self._recenter_width_change(old_w, target_w)
@@ -1702,7 +2274,7 @@ class NueWindow(QWidget):
         s = self.settings_store.settings
         self.setStyleSheet(_build_pill_stylesheet(s.hud_color))
         self.setWindowOpacity(s.opacity)
-        self.mascot.set_appearance(s.hud_eyes, s.hud_character)
+        self.mascot.set_appearance(s.hud_eyes, s.hud_character, s.hud_outfit)
         self.mascot.setVisible(s.hud_mascot)
         self.stt.set_custom_vocab(s.custom_vocab)
         self.audio_pipeline.set_tail_hangover_ms(s.pause_tolerance_ms)
@@ -1762,7 +2334,13 @@ class NueWindow(QWidget):
         elif action == "write":
             if not self.isVisible():
                 self.show()
+            self._write_mode = True
+            self._dictate_mode = False
+            self._sync_dictate_visual()
             self._set_expanded(True)
+            self.input_box.setPlaceholderText("WRITE MODE — say or type what to draft or rewrite...")
+            self.pill_label.setText("Write Mode")
+            self.status_lbl.setText("Write Mode active (drafts into cursor or rewrites selection)")
             self.raise_()
             self.activateWindow()
             self.input_box.setFocus()
@@ -1917,7 +2495,10 @@ class NueWindow(QWidget):
 
     def closeEvent(self, event) -> None:
         self._fs_timer.stop()
+        self._mcp_toast_timer.stop()
+        self._media_peek_timer.stop()
         self.hotkey_mgr.stop()
+        self.media_observer.stop()
         if self._tray is not None:
             self._tray.hide()
         self._utterance_flush_timer.stop()
@@ -1926,8 +2507,79 @@ class NueWindow(QWidget):
         self.tts.stop()
         self.stt.close()
         self.safety_overlay.close()
+        self.click_ring.close()
+        self.teleprompter.close()
         self.db.close()
         super().closeEvent(event)
+
+    # ── Now Playing, Focus Badge, Reminders, Click Ring, Teleprompter & MCP Toast ──
+    def _on_media_updated_ui(self, info: NowPlayingInfo, track_changed: bool) -> None:
+        self._now_playing = info
+        if info.active:
+            label = f"{info.title} — {info.artist}" if info.artist else info.title
+            self.music_title.setText(label[:34] + ("…" if len(label) > 34 else ""))
+            self.music_prog.setValue(int(round(info.progress * 100)))
+            if info.thumbnail_bytes:
+                pm = QPixmap()
+                if pm.loadFromData(info.thumbnail_bytes):
+                    self.music_cover.setPixmap(
+                        pm.scaled(26, 26, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+                    )
+            if track_changed and self.settings_store.settings.now_playing_peek and self.settings_store.settings.hud_music:
+                self._media_peeking = True
+                self._media_peek_timer.start()
+        else:
+            self._media_peeking = False
+        self._sync_pill_mode()
+
+    def _end_media_peek(self) -> None:
+        self._media_peeking = False
+        self._sync_pill_mode()
+
+    def _on_highlight_rect_ui(self, x: int, y: int, w: int, h: int, label: str) -> None:
+        self.click_ring.show_target(x, y, w, h, label)
+
+    def _on_teleprompter_ui(self, active: bool, script_text: str) -> None:
+        if active and script_text:
+            self.teleprompter.start_script(script_text, wpm=self.settings_store.settings.teleprompter_wpm)
+        else:
+            self.teleprompter.stop_prompter()
+
+    def _on_focus_tick_ui(self, st: Any) -> None:
+        if getattr(st, "active", False) and getattr(st, "remaining_seconds", 0) > 0:
+            rem = int(st.remaining_seconds)
+            self.focus_badge.setText(f"{rem // 60:02d}:{rem % 60:02d}")
+            self.focus_badge.show()
+        else:
+            self.focus_badge.hide()
+        self._sync_pill_mode()
+
+    def _on_reminder_due_ui(self, item: dict) -> None:
+        msg = f"Reminder: {item.get('text', 'Time is up!')}"
+        self._set_expanded(True)
+        self._append_chat_card("assistant", msg)
+        self.status_lbl.setText(msg)
+        self.mascot.set_mood("success")
+        if self.settings_store.settings.speak_replies:
+            self._narrate_text(msg)
+
+    def _poll_mcp_toast(self) -> None:
+        import json as _json
+
+        toast_path = self.settings_store.data_dir / "mcp_toast.json"
+        if not toast_path.is_file():
+            return
+        try:
+            data = _json.loads(toast_path.read_text(encoding="utf-8"))
+            ts = float(data.get("ts", 0.0))
+            msg = str(data.get("message") or "").strip()
+            if ts > self._last_mcp_toast_ts and msg:
+                self._last_mcp_toast_ts = ts
+                self.pill_label.setText(msg[:24] + ("…" if len(msg) > 24 else ""))
+                self.status_lbl.setText(msg)
+                self._append_chat_card("assistant", msg)
+        except Exception:
+            pass
 
     # ── Mic / Dictate / Text Controls ──
     def _toggle_mic(self) -> None:
@@ -2013,6 +2665,22 @@ class NueWindow(QWidget):
         self._submit_utterance(text, dictate_mode=self._dictate_mode)
 
     def _submit_utterance(self, text: str, dictate_mode: bool) -> None:
+        is_write = self._write_mode and not dictate_mode
+        if is_write:
+            self._write_mode = False
+            self.input_box.setPlaceholderText("Ask Nue or say a command...")
+            self._working = True
+            self.mascot.set_mood("writing")
+            self.pill_label.setText("Writing...")
+            self._sync_pill_mode()
+
+            def _write_worker() -> None:
+                resp = self.agent.handle_write_mode(text)
+                self.response_ready.emit(resp)
+
+            threading.Thread(target=_write_worker, name="nue-write-mode", daemon=True).start()
+            return
+
         if not dictate_mode:
             self._append_chat_card("user", text)
             self._working = True
@@ -2109,9 +2777,16 @@ class NueWindow(QWidget):
         self.mode_pill.setText(self.agent.bridge.mode_label)
         if not will_speak:
             self.stop_inline_btn.hide()
-            self.mascot.set_mood("success" if resp.ok else "error")
+            if resp.data.get("emotion") == "heart":
+                self.mascot.set_mood("heart")
+                self._heart_timer.start()
+            else:
+                self.mascot.set_mood("success" if resp.ok else "error")
             self.pill_label.setText("Listening..." if self._listening else "Nue")
             self._sync_pill_mode()
+        elif resp.data.get("emotion") == "heart":
+            self.mascot.set_mood("heart")
+            self._heart_timer.start()
 
         if resp.tier3_request is not None and not resp.tier3_request.confirmed and not resp.tier3_request.denied:
             dlg = Tier3ConfirmDialog(resp.tier3_request, self.agent.tier3_gate, parent=self)
@@ -2281,8 +2956,10 @@ class NueWindow(QWidget):
     def _open_settings(self) -> None:
         dlg = SettingsDialog(
             settings_store=self.settings_store,
+            db=self.db,
             tts_engine=self.tts,
             hotkey_mgr=self.hotkey_mgr,
+            agent=self.agent,
             on_clear_history=self._clear_all_history,
             on_reset_position=self._reset_position_top_center,
             on_live_opacity=lambda op: self.setWindowOpacity(op),
@@ -2294,10 +2971,11 @@ class NueWindow(QWidget):
             spec = get_voice_spec(s.kokoro_voice)
             self.status_lbl.setText(
                 f"Voice: {spec.label} · PTT: {format_hotkey_label(s.ptt_key)} · "
-                + ("Offline-Only" if s.offline_only else "Online + Offline")
+                + ("Offline · Qwen3.5-0.8B" if s.offline_only else "Online + Qwen3.5-0.8B")
             )
 
     def _clear_all_history(self) -> None:
+        self.db.clear_all_data()
         self.agent.reset_history()
         self._clear_chat_widgets()
-        self.status_lbl.setText("Cleared Nue history.")
+        self.status_lbl.setText("Cleared all local Nue data.")

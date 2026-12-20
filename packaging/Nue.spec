@@ -4,20 +4,35 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = []
 binaries = []
-hiddenimports = ['scipy.signal', 'win32gui', 'win32process', 'win32con', 'win32api', 'nue_app.hotkeys']
+hiddenimports = [
+    'scipy.signal',
+    'win32gui',
+    'win32process',
+    'win32con',
+    'win32api',
+    'win32clipboard',
+    'nue_app.hotkeys',
+    'nue_app.productivity',
+    'nue_app.media_smtc',
+    'nue_app.mcp_server',
+]
 hiddenimports += collect_submodules('nue_app')
-tmp_ret = collect_all('moonshine_voice')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('kokoro_onnx')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('espeakng_loader')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('phonemizer')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('sounddevice')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('_sounddevice_data')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+for pkg in (
+    'moonshine_voice',
+    'kokoro_onnx',
+    'espeakng_loader',
+    'phonemizer',
+    'sounddevice',
+    '_sounddevice_data',
+    'winrt',
+):
+    try:
+        tmp_ret = collect_all(pkg)
+        datas += tmp_ret[0]
+        binaries += tmp_ret[1]
+        hiddenimports += tmp_ret[2]
+    except Exception:
+        pass
 
 
 a = Analysis(
@@ -29,7 +44,28 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['torch', 'transformers', 'matplotlib', 'pandas', 'cv2', 'mediapipe', 'PySide6.QtWebEngine', 'PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets', 'PySide6.QtPdf', 'PySide6.QtPdfWidgets', 'PySide6.QtQuick', 'PySide6.QtQml', 'PySide6.Qt3DCore', 'PySide6.Qt3DRender', 'PySide6.QtMultimedia', 'PySide6.QtBluetooth', 'PySide6.QtCharts', 'PySide6.QtDataVisualization', 'tkinter'],
+    excludes=[
+        'torch',
+        'transformers',
+        'matplotlib',
+        'pandas',
+        'cv2',
+        'mediapipe',
+        'PySide6.QtWebEngine',
+        'PySide6.QtWebEngineCore',
+        'PySide6.QtWebEngineWidgets',
+        'PySide6.QtPdf',
+        'PySide6.QtPdfWidgets',
+        'PySide6.QtQuick',
+        'PySide6.QtQml',
+        'PySide6.Qt3DCore',
+        'PySide6.Qt3DRender',
+        'PySide6.QtMultimedia',
+        'PySide6.QtBluetooth',
+        'PySide6.QtCharts',
+        'PySide6.QtDataVisualization',
+        'tkinter',
+    ],
     noarchive=False,
     optimize=0,
 )
@@ -51,7 +87,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['../Arch/Arch.ico'],
+    icon=['../Nue/assets/brand/Nue.ico'],
 )
 coll = COLLECT(
     exe,

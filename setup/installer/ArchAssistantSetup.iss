@@ -3,9 +3,10 @@
 ; Microsoft-signed VC++ Redistributable, and optional Ollama offline model packs (zero dev toolchains required!).
 
 #define MyAppName        "Arch Assistant"
-#define MyAppVersion     "3.1.0"
+#define MyAppVersion     "3.2.0"
 #define MyAppPublisher   "Trevor Mwengi Kising'u"
 #define SetupIcon        "..\..\Arch\Arch.ico"
+#define NueIcon          "..\..\Nue\assets\brand\Nue.ico"
 #define RedistDir        "C:\Users\trevo\Downloads\Arch-Installer-Stage\redist"
 #define ModelsReleaseBase "https://github.com/Wizzit-254/Arch-Assistant-Repo/releases/download/v3.0.0/"
 
@@ -54,7 +55,7 @@ Source: "..\..\packaging\runtime-dependencies.json"; DestDir: "{app}\packaging";
 Source: "..\..\Arch\*"; DestDir: "{app}\Arch"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\backend\*"; DestDir: "{app}\backend"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\setup\*"; DestDir: "{app}\setup"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.log,*.tmp"
-Source: "..\..\Nue\*"; DestDir: "{app}\Nue"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "runtime\models\*,cache\*"
+Source: "..\..\Nue\*"; DestDir: "{app}\Nue"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "cache\*,runtime\models\llm\*.Modelfile"
 Source: "..\..\ollama\*"; DestDir: "{app}\ollama"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "models\*"
 Source: "{#RedistDir}\vc_redist.x64.exe"; DestDir: "{tmp}\redist"; Flags: deleteafterinstall
 
@@ -64,9 +65,9 @@ Name: "offlinemodels"; Description: "Download optional offline LLM pack (Terra 5
 
 [Icons]
 Name: "{autoprograms}\Arch"; Filename: "{app}\Arch\Arch.exe"; WorkingDir: "{app}\Arch"; IconFilename: "{#SetupIcon}"
-Name: "{autoprograms}\Nue"; Filename: "{app}\Nue\Nue.exe"; WorkingDir: "{app}\Nue"; IconFilename: "{#SetupIcon}"
+Name: "{autoprograms}\Nue"; Filename: "{app}\Nue\Nue.exe"; WorkingDir: "{app}\Nue"; IconFilename: "{#NueIcon}"
 Name: "{autodesktop}\Arch"; Filename: "{app}\Arch\Arch.exe"; WorkingDir: "{app}\Arch"; IconFilename: "{#SetupIcon}"; Tasks: desktopicon
-Name: "{autodesktop}\Nue"; Filename: "{app}\Nue\Nue.exe"; WorkingDir: "{app}\Nue"; IconFilename: "{#SetupIcon}"; Tasks: desktopicon
+Name: "{autodesktop}\Nue"; Filename: "{app}\Nue\Nue.exe"; WorkingDir: "{app}\Nue"; IconFilename: "{#NueIcon}"; Tasks: desktopicon
 
 [Run]
 Filename: "{tmp}\redist\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Installing Microsoft Visual C++ Runtime..."; Check: not HasVCRuntime; Flags: waituntilterminated

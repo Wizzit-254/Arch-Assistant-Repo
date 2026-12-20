@@ -25,7 +25,9 @@ from .config import (
     resolve_runtime_paths,
 )
 from .desktop_agent import DesktopAgent, FastPathRouter, Tier3Gate, strip_markdown_asterisks
+from .mcp_server import handle_jsonrpc_request, run_stdio_server
 from .platform_windows import ActionResult, PlatformAdapter, ScreenCaptureResult, WindowInfo, is_window_blocked
+from .productivity import apply_dictation_personalization, build_daily_briefing, parse_reminder_time, today_iso_date
 from .stt_moonshine import MoonshineSTTEngine, clean_stutters_and_punctuate
 from .tts_kokoro import KOKORO_SAMPLE_RATE, KOKORO_VOICES, KokoroTTSEngine
 
@@ -91,11 +93,14 @@ def run_self_test() -> int:
     paths = resolve_runtime_paths()
     _record(
         "runtime_paths",
-        paths.moonshine_dir.is_dir() and paths.kokoro_dir.is_dir(),
+        paths.moonshine_dir.is_dir() and paths.kokoro_dir.is_dir() and paths.qwen_model_path.is_file(),
         {
             "nue_dir": str(paths.nue_dir),
             "moonshine_exists": paths.moonshine_dir.is_dir(),
             "kokoro_exists": paths.kokoro_dir.is_dir(),
+            "qwen_0_8b_exists": paths.qwen_model_path.is_file(),
+            "qwen_mmproj_exists": paths.qwen_mmproj_path.is_file(),
+            "nue_vision_exists": paths.nue_vision_exe.is_file(),
             "assets_exists": paths.assets_dir.is_dir(),
         },
     )
@@ -213,6 +218,46 @@ def run_self_test() -> int:
                 (not allow_echo) and (not barge_echo),
                 {"echo_suppressed": not allow_echo},
             )
+
+            # Productivity, Memory, Routines, Dictation Personalization & MCP JSON-RPC check
+            db.add_task("Ship Nue release")
+            db.add_note("Qwen3.5-0.8B is pre-installed")
+            h = db.track_habit("Coding", today_iso_date())
+            rem_ts, rem_lbl = parse_reminder_time("in 10 minutes")
+            if rem_ts is not None:
+                db.add_reminder("Stretch", rem_ts)
+            db.add_memory("User prefers dark mode")
+            db.save_routine("start my day", ["open spotify", "open gmail"])
+            db.set_dictionary_entry("new", "Nue")
+            db.set_snippet("my sig", "Best regards, Nue User")
+            repaired = apply_dictation_personalization("Meet at 5 make that 6 with new", db, mode="clean")
+            snip_out = apply_dictation_personalization("insert my sig", db, mode="clean")
+            briefing = build_daily_briefing(db, address_title="sir")
+            mcp_init = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"}, db, tmp_path)
+            mcp_tools = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, db, tmp_path)
+            prod_ok = (
+                len(db.list_tasks()) == 1
+                and len(db.search_notes("Qwen3.5")) == 1
+                and h["streak"] == 1
+                and rem_ts is not None
+                and "6" in repaired
+                and "Nue" in repaired
+                and snip_out == "Best regards, Nue User"
+                and "open task" in briefing.lower()
+                and mcp_init is not None
+                and mcp_tools is not None
+                and len(mcp_tools["result"]["tools"]) >= 8
+            )
+            _record(
+                "productivity_and_mcp",
+                prod_ok,
+                {
+                    "repaired": repaired,
+                    "snippet": snip_out,
+                    "reminder_label": rem_lbl,
+                    "mcp_tool_count": len(mcp_tools["result"]["tools"]) if mcp_tools else 0,
+                },
+            )
         finally:
             db.close()
 
@@ -227,9 +272,25 @@ def run_self_test() -> int:
     return 0 if all_ok else 1
 
 
+def _acquire_single_instance_mutex() -> Any:
+    """Prevent duplicate Nue.exe pill instances on Windows."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        handle = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\NueDesktopAssistantSingleInstance")
+        if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            return False
+        return handle
+    except Exception:
+        return None
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="nue", description=f"{APP_NAME} Desktop Assistant {APP_VERSION}")
     parser.add_argument("--self-test", action="store_true", help="Run offline self-test and emit JSON report.")
+    parser.add_argument("--mcp", action="store_true", help="Run Nue JSON-RPC 2.0 stdio MCP server.")
     parser.add_argument("--offline-only", action="store_true", help="Force offline-only zero-egress mode on startup.")
     parser.add_argument("--data-dir", type=str, default=None, help="Override Nue isolated data directory.")
     # Accept and ignore any legacy shortcut flags (e.g. --tray, --bar) instead of exiting with code 2
@@ -238,10 +299,29 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.self_test:
         return run_self_test()
 
+    if args.mcp:
+        return run_stdio_server()
+
+    mutex = _acquire_single_instance_mutex()
+    if mutex is False:
+        return 0
+
     data_dir = get_data_dir(override=args.data_dir)
     log_dir = data_dir / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     startup_log = log_dir / "nue_startup.log"
+    crash_log = log_dir / "nue_crash.log"
+
+    def _safe_excepthook(exc_type, exc_val, exc_tb) -> None:
+        import traceback
+
+        try:
+            text = "".join(traceback.format_exception(exc_type, exc_val, exc_tb))
+            crash_log.write_text(text, encoding="utf-8")
+        except Exception:
+            pass
+
+    sys.excepthook = _safe_excepthook
 
     try:
         store = SettingsStore(data_dir=data_dir)
