@@ -4,7 +4,7 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = []
 binaries = []
-hiddenimports = ['scipy.signal', 'win32gui', 'win32process', 'win32con', 'win32api']
+hiddenimports = ['scipy.signal', 'win32gui', 'win32process', 'win32con', 'win32api', 'nue_app.hotkeys']
 hiddenimports += collect_submodules('nue_app')
 tmp_ret = collect_all('moonshine_voice')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
@@ -21,8 +21,8 @@ datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
 a = Analysis(
-    ['src/nue_launcher.py'],
-    pathex=['src'],
+    ['../src/nue_launcher.py'],
+    pathex=['../src'],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
@@ -51,7 +51,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['Arch/Arch.ico'],
+    icon=['../Arch/Arch.ico'],
 )
 coll = COLLECT(
     exe,

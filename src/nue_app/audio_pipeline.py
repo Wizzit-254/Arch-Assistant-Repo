@@ -504,9 +504,6 @@ class AudioCapturePipeline:
             tail_hangover_ms=tail_hangover_ms,
         )
 
-    def set_tail_hangover_ms(self, tail_hangover_ms: int) -> None:
-        self.vad.set_tail_hangover_ms(tail_hangover_ms)
-
         self._ring: Deque[np.ndarray] = collections.deque(maxlen=max(32, ring_capacity))
         self._ring_lock = threading.Lock()
         self._data_ready = threading.Event()
@@ -515,6 +512,9 @@ class AudioCapturePipeline:
         self._worker: Optional[threading.Thread] = None
         self._input_sr = TARGET_SAMPLE_RATE
         self._residual = np.zeros(0, dtype=np.float32)
+
+    def set_tail_hangover_ms(self, tail_hangover_ms: int) -> None:
+        self.vad.set_tail_hangover_ms(tail_hangover_ms)
 
     @property
     def is_running(self) -> bool:
@@ -534,7 +534,12 @@ class AudioCapturePipeline:
         self.dsp.reset()
         self.vad.reset()
 
-        dev_info = sd.query_devices(self.device_index, kind="input")
+        try:
+            dev_info = sd.query_devices(self.device_index, kind="input")
+        except Exception:
+            # Saved device index may have changed after USB unplug/reboot; fall back to default input
+            self.device_index = None
+            dev_info = sd.query_devices(None, kind="input")
         native_sr = int(round(float(dev_info.get("default_samplerate", 48000) or 48000)))
         self._input_sr = native_sr if native_sr in (16000, 32000, 44100, 48000, 96000) else 48000
         blocksize = max(256, int(round(self._input_sr * (FRAME_MS / 1000.0))))

@@ -189,7 +189,7 @@ def get_data_dir(override: Optional[str | Path] = None) -> Path:
 
 @dataclass
 class NueSettings:
-    """Persisted user settings for Nue Desktop Assistant."""
+    """Persisted user settings for Nue Desktop Assistant (includes all OG HeyNixi pill settings)."""
 
     offline_only: bool = False
     kokoro_voice: str = DEFAULT_VOICE_ID
@@ -197,12 +197,36 @@ class NueSettings:
     speak_replies: bool = True
     mic_device: Optional[int] = None
     wake_word_enabled: bool = False
+    wake_phrase: str = "Hey Nue"
     custom_vocab: list[str] = field(default_factory=lambda: list(DEFAULT_CUSTOM_VOCAB))
-    opacity: float = 0.96
+    opacity: float = 1.0
     pause_tolerance_ms: int = 1250
     pill_x: Optional[int] = None
     pill_y: Optional[int] = None
-    schema_version: int = 2
+
+    # OG HeyNixi Trigger & Hotkey settings
+    ptt_key: str = "right ctrl"
+    ptt_mode: str = "toggle"  # "toggle" | "hold"
+    dictation_key: str = "right alt"
+    dictation_mode: str = "clean"  # "exact" | "clean" | "polished"
+    command_toggle_key: str = "f1"
+    panel_key: str = "f9"
+    write_key: str = "ctrl+alt+w"
+
+    # OG HeyNixi Pill Appearance & Behavior settings
+    hud_rest: bool = True
+    hud_character: str = "glow"  # "glow" | "bloub" | "minimal"
+    hud_color: str = "#000000"
+    hud_eyes: str = "#FFFFFF"
+    hud_mascot: bool = True
+    hud_hide_fullscreen: bool = True
+    hud_music: bool = True
+    start_with_windows: bool = True
+    address_title: str = "sir"  # "sir" | "ma'am" | "none"
+    default_browser: str = "zen"
+    history_days: int = 30
+
+    schema_version: int = 3
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "NueSettings":
@@ -218,7 +242,9 @@ class NueSettings:
             opacity = float(raw.get("opacity", defaults.opacity))
         except (TypeError, ValueError):
             opacity = defaults.opacity
-        opacity = max(0.45, min(1.0, opacity))
+        if opacity > 1.0:
+            opacity = opacity / 100.0
+        opacity = max(0.30, min(1.0, opacity))
 
         mic_raw = raw.get("mic_device", None)
         mic_device: Optional[int]
@@ -252,12 +278,46 @@ class NueSettings:
             except (TypeError, ValueError):
                 return None
 
+        def _clean_hex(val: Any, fallback: str) -> str:
+            s = str(val or "").strip()
+            if len(s) == 7 and s.startswith("#"):
+                try:
+                    int(s[1:], 16)
+                    return s.upper()
+                except ValueError:
+                    pass
+            return fallback
+
+        def _clean_key(val: Any, fallback: str) -> str:
+            s = str(val or "").strip().lower()
+            return s if s else fallback
+
         raw_schema = _opt_int(raw.get("schema_version")) or 1
-        # Migrate legacy v1 settings where offline_only defaulted to True unintentionally
         offline_val = bool(raw.get("offline_only", defaults.offline_only))
         if raw_schema < 2:
             offline_val = False
             pause_ms = max(pause_ms, 1250)
+
+        ptt_mode = str(raw.get("ptt_mode", defaults.ptt_mode)).strip().lower()
+        if ptt_mode not in ("toggle", "hold"):
+            ptt_mode = defaults.ptt_mode
+
+        dict_mode = str(raw.get("dictation_mode", defaults.dictation_mode)).strip().lower()
+        if dict_mode not in ("exact", "clean", "polished"):
+            dict_mode = defaults.dictation_mode
+
+        hud_char = str(raw.get("hud_character", defaults.hud_character)).strip().lower()
+        if hud_char not in ("glow", "bloub", "minimal"):
+            hud_char = defaults.hud_character
+
+        addr = str(raw.get("address_title", defaults.address_title)).strip().lower()
+        if addr not in ("sir", "ma'am", "none"):
+            addr = defaults.address_title
+
+        try:
+            history_days = max(1, min(365, int(raw.get("history_days", defaults.history_days))))
+        except (TypeError, ValueError):
+            history_days = defaults.history_days
 
         return cls(
             offline_only=offline_val,
@@ -266,16 +326,122 @@ class NueSettings:
             speak_replies=bool(raw.get("speak_replies", defaults.speak_replies)),
             mic_device=mic_device,
             wake_word_enabled=bool(raw.get("wake_word_enabled", False)),
+            wake_phrase=str(raw.get("wake_phrase", defaults.wake_phrase)).strip() or defaults.wake_phrase,
             custom_vocab=custom_vocab,
             opacity=opacity,
             pause_tolerance_ms=pause_ms,
             pill_x=_opt_int(raw.get("pill_x")),
             pill_y=_opt_int(raw.get("pill_y")),
-            schema_version=2,
+            ptt_key=_clean_key(raw.get("ptt_key"), defaults.ptt_key),
+            ptt_mode=ptt_mode,
+            dictation_key=_clean_key(raw.get("dictation_key"), defaults.dictation_key),
+            dictation_mode=dict_mode,
+            command_toggle_key=_clean_key(raw.get("command_toggle_key"), defaults.command_toggle_key),
+            panel_key=_clean_key(raw.get("panel_key"), defaults.panel_key),
+            write_key=_clean_key(raw.get("write_key"), defaults.write_key),
+            hud_rest=bool(raw.get("hud_rest", defaults.hud_rest)),
+            hud_character=hud_char,
+            hud_color=_clean_hex(raw.get("hud_color"), defaults.hud_color),
+            hud_eyes=_clean_hex(raw.get("hud_eyes"), defaults.hud_eyes),
+            hud_mascot=bool(raw.get("hud_mascot", defaults.hud_mascot)),
+            hud_hide_fullscreen=bool(raw.get("hud_hide_fullscreen", defaults.hud_hide_fullscreen)),
+            hud_music=bool(raw.get("hud_music", defaults.hud_music)),
+            start_with_windows=bool(raw.get("start_with_windows", defaults.start_with_windows)),
+            address_title=addr,
+            default_browser=str(raw.get("default_browser", defaults.default_browser)).strip().lower() or defaults.default_browser,
+            history_days=history_days,
+            schema_version=3,
         )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _read_legacy_og_settings(data_dir: Path) -> dict[str, Any]:
+    """Import OG HeyNixi settings from `<data_dir>/config/nue_settings.json` and `config/.env`."""
+    merged: dict[str, Any] = {}
+    cfg_dir = data_dir / "config"
+
+    env_path = cfg_dir / ".env"
+    if env_path.is_file():
+        try:
+            for line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k == "NEXUS_PTT_KEY" and v:
+                    merged["ptt_key"] = v.lower()
+                elif k == "NEXUS_PTT_MODE" and v:
+                    merged["ptt_mode"] = v.lower()
+                elif k == "NEXUS_DICTATION_KEY" and v:
+                    merged["dictation_key"] = v.lower()
+                elif k == "NEXUS_DICTATION_MODE" and v:
+                    merged["dictation_mode"] = v.lower()
+                elif k == "NEXUS_CMD_TOGGLE_KEY" and v:
+                    merged["command_toggle_key"] = v.lower()
+                elif k == "NEXUS_WAKE_PHRASE" and v:
+                    merged["wake_phrase"] = v
+                elif k == "NEXUS_HUD_REST":
+                    merged["hud_rest"] = v in ("1", "true", "yes")
+                elif k == "NEXUS_HUD_CHARACTER" and v:
+                    merged["hud_character"] = v.lower()
+                elif k == "NEXUS_HUD_COLOR" and v:
+                    merged["hud_color"] = v
+                elif k == "NEXUS_HUD_EYES" and v:
+                    merged["hud_eyes"] = v
+                elif k == "NEXUS_HUD_MASCOT":
+                    merged["hud_mascot"] = v in ("1", "true", "yes")
+                elif k == "NEXUS_HUD_HIDE_FULLSCREEN":
+                    merged["hud_hide_fullscreen"] = v in ("1", "true", "yes")
+                elif k == "NEXUS_HUD_MUSIC":
+                    merged["hud_music"] = v in ("1", "true", "yes")
+                elif k == "NEXUS_START_WITH_WINDOWS":
+                    merged["start_with_windows"] = v in ("1", "true", "yes")
+                elif k == "NEXUS_ADDRESS_TITLE" and v:
+                    merged["address_title"] = v.lower()
+                elif k == "NEXUS_HUD_OPACITY" and v:
+                    try:
+                        merged["opacity"] = max(0.30, min(1.0, float(v) / 100.0))
+                    except ValueError:
+                        pass
+                elif k == "NEXUS_HISTORY_DAYS" and v:
+                    try:
+                        merged["history_days"] = int(v)
+                    except ValueError:
+                        pass
+        except Exception:
+            pass
+
+    legacy_json = cfg_dir / "nue_settings.json"
+    if legacy_json.is_file():
+        try:
+            j = json.loads(legacy_json.read_text(encoding="utf-8"))
+            if isinstance(j, dict):
+                for key in (
+                    "address_title",
+                    "command_toggle_key",
+                    "default_browser",
+                    "dictation_key",
+                    "hud_character",
+                    "hud_color",
+                    "hud_eyes",
+                    "start_with_windows",
+                    "wake_phrase",
+                ):
+                    if key in j and j[key] not in (None, ""):
+                        merged[key] = j[key]
+                if "hud_opacity" in j:
+                    try:
+                        merged["opacity"] = max(0.30, min(1.0, float(j["hud_opacity"]) / 100.0))
+                    except (TypeError, ValueError):
+                        pass
+        except Exception:
+            pass
+
+    return merged
 
 
 class SettingsStore:
@@ -294,8 +460,9 @@ class SettingsStore:
 
     def load(self) -> NueSettings:
         with self._lock:
+            legacy = _read_legacy_og_settings(self.data_dir)
             if not self.path.exists():
-                settings = NueSettings()
+                settings = NueSettings.from_dict(legacy)
                 self._write_locked(settings)
                 self._settings = settings
                 return settings
@@ -303,12 +470,23 @@ class SettingsStore:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
                 if not isinstance(raw, dict):
                     raw = {}
-                needs_migrate = int(raw.get("schema_version", 1) or 1) < 2
+                raw_ver = int(raw.get("schema_version", 1) or 1)
+                needs_migrate = raw_ver < 3
+                if needs_migrate and legacy:
+                    # Fill in OG HeyNixi settings that weren't present in v1/v2
+                    combined = dict(legacy)
+                    combined.update(raw)
+                    # Force opacity from OG if v2 had default 0.96
+                    if "hud_color" not in raw and "hud_color" in legacy:
+                        combined["hud_color"] = legacy["hud_color"]
+                    if "opacity" in legacy and raw_ver < 3:
+                        combined["opacity"] = legacy["opacity"]
+                    raw = combined
                 self._settings = NueSettings.from_dict(raw)
                 if needs_migrate:
                     self._write_locked(self._settings)
             except Exception:
-                self._settings = NueSettings()
+                self._settings = NueSettings.from_dict(legacy)
             return self._settings
 
     def save(self, settings: Optional[NueSettings] = None) -> NueSettings:
