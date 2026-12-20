@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QScrollArea,
     QSlider,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -785,6 +786,7 @@ class NueWindow(QWidget):
         self.safety_overlay.stop_requested.connect(self._handle_stop)
 
         self._build_ui()
+        self._build_tray()
         self._connect_signals()
         self._load_history_cards()
         self.setWindowOpacity(self.settings_store.settings.opacity)
@@ -1060,7 +1062,45 @@ class NueWindow(QWidget):
         menu.addAction(act_quit)
         menu.exec(global_pos)
 
+    def _build_tray(self) -> None:
+        """Add a lightweight system tray icon so Nue can always be brought back to front."""
+        self._tray: Optional[QSystemTrayIcon] = None
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        icon = self.windowIcon()
+        if icon.isNull():
+            icon = _draw_vector_icon("mic", "#E07A5F", 24)
+        tray = QSystemTrayIcon(icon, self)
+        tray.setToolTip(f"{APP_NAME} {APP_VERSION}")
+        menu = QMenu(self)
+        act_show = QAction("Show & Center Pill", self)
+        act_show.triggered.connect(self._bring_to_front)
+        menu.addAction(act_show)
+        act_settings = QAction("Settings...", self)
+        act_settings.triggered.connect(self._open_settings)
+        menu.addAction(act_settings)
+        menu.addSeparator()
+        act_quit = QAction("Quit Nue", self)
+        act_quit.triggered.connect(self.close)
+        menu.addAction(act_quit)
+        tray.setContextMenu(menu)
+        tray.activated.connect(
+            lambda reason: self._bring_to_front()
+            if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick)
+            else None
+        )
+        tray.show()
+        self._tray = tray
+
+    def _bring_to_front(self) -> None:
+        self._reset_position_top_center()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
     def closeEvent(self, event) -> None:
+        if self._tray is not None:
+            self._tray.hide()
         self._utterance_flush_timer.stop()
         self._stop_listening()
         self.agent.shutdown()

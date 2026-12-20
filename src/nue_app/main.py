@@ -232,27 +232,43 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--self-test", action="store_true", help="Run offline self-test and emit JSON report.")
     parser.add_argument("--offline-only", action="store_true", help="Force offline-only zero-egress mode on startup.")
     parser.add_argument("--data-dir", type=str, default=None, help="Override Nue isolated data directory.")
-    args = parser.parse_args(argv)
+    # Accept and ignore any legacy shortcut flags (e.g. --tray, --bar) instead of exiting with code 2
+    args, _unknown = parser.parse_known_args(argv)
 
     if args.self_test:
         return run_self_test()
 
     data_dir = get_data_dir(override=args.data_dir)
-    store = SettingsStore(data_dir=data_dir)
-    if args.offline_only:
-        store.update(offline_only=True)
-    db = NueDatabase(data_dir=data_dir)
+    log_dir = data_dir / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    startup_log = log_dir / "nue_startup.log"
 
-    from PySide6.QtWidgets import QApplication
-    from .ui import NueWindow
+    try:
+        store = SettingsStore(data_dir=data_dir)
+        if args.offline_only:
+            store.update(offline_only=True)
+        db = NueDatabase(data_dir=data_dir)
 
-    app = QApplication(sys.argv)
-    app.setApplicationName(APP_NAME)
-    app.setApplicationVersion(APP_VERSION)
+        from PySide6.QtWidgets import QApplication
+        from .ui import NueWindow
 
-    win = NueWindow(settings_store=store, db=db, paths=resolve_runtime_paths())
-    win.show()
-    return app.exec()
+        app = QApplication(sys.argv)
+        app.setApplicationName(APP_NAME)
+        app.setApplicationVersion(APP_VERSION)
+
+        win = NueWindow(settings_store=store, db=db, paths=resolve_runtime_paths())
+        win.show()
+        win.raise_()
+        win.activateWindow()
+        return app.exec()
+    except Exception:
+        import traceback
+
+        try:
+            startup_log.write_text(traceback.format_exc(), encoding="utf-8")
+        except Exception:
+            pass
+        raise
 
 
 if __name__ == "__main__":

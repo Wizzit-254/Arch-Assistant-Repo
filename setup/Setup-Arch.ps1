@@ -228,6 +228,24 @@ if (-not $VerifyOnly) {
             Good ("{0}.lnk -> {1}" -f $l.n, $l.t)
         } catch { Bad ("could not create {0}.lnk: {1}" -f $l.n, $_.Exception.Message) }
     }
+    # Repair any legacy Start Menu shortcuts still pointing at removed NueLaunch.exe
+    $startMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
+    $nueExe = Join-Path $root "Nue\Nue.exe"
+    if ((Test-Path $startMenu) -and (Test-Path $nueExe)) {
+        Get-ChildItem $startMenu -Recurse -Filter "*.lnk" -ErrorAction SilentlyContinue | ForEach-Object {
+            try {
+                $sc = $ws.CreateShortcut($_.FullName)
+                if ($sc.TargetPath -and $sc.TargetPath -like "*NueLaunch.exe") {
+                    $sc.TargetPath = $nueExe
+                    $sc.WorkingDirectory = (Join-Path $root "Nue")
+                    $sc.Arguments = ""
+                    if (Test-Path $ico) { $sc.IconLocation = "$ico,0" }
+                    $sc.Save()
+                    Good ("Repaired legacy Start Menu shortcut: {0} -> {1}" -f $_.Name, $nueExe)
+                }
+            } catch {}
+        }
+    }
 }
 
 # ── 5. self test ─────────────────────────────────────────────────────────
