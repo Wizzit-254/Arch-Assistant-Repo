@@ -28,7 +28,8 @@ from .desktop_agent import DesktopAgent, FastPathRouter, Tier3Gate, strip_markdo
 from .mcp_server import handle_jsonrpc_request, run_stdio_server
 from .platform_windows import ActionResult, PlatformAdapter, ScreenCaptureResult, WindowInfo, is_window_blocked
 from .productivity import apply_dictation_personalization, build_daily_briefing, parse_reminder_time, today_iso_date
-from .stt_moonshine import MoonshineSTTEngine, clean_stutters_and_punctuate
+from .stt_moonshine import clean_stutters_and_punctuate
+from .stt_parakeet import ParakeetSTTEngine
 from .tts_kokoro import KOKORO_SAMPLE_RATE, KOKORO_VOICES, KokoroTTSEngine
 
 
@@ -93,10 +94,10 @@ def run_self_test() -> int:
     paths = resolve_runtime_paths()
     _record(
         "runtime_paths",
-        paths.moonshine_dir.is_dir() and paths.kokoro_dir.is_dir() and paths.qwen_model_path.is_file(),
+        (paths.parakeet_dir / "encoder-model.int8.onnx").is_file() and paths.kokoro_dir.is_dir() and paths.qwen_model_path.is_file(),
         {
             "nue_dir": str(paths.nue_dir),
-            "moonshine_exists": paths.moonshine_dir.is_dir(),
+            "parakeet_exists": (paths.parakeet_dir / "encoder-model.int8.onnx").is_file(),
             "kokoro_exists": paths.kokoro_dir.is_dir(),
             "qwen_0_8b_exists": paths.qwen_model_path.is_file(),
             "qwen_mmproj_exists": paths.qwen_mmproj_path.is_file(),
@@ -145,14 +146,14 @@ def run_self_test() -> int:
                 {"voices_verified": len(available), "sample_rate": sr, "samples": int(samples.size)},
             )
 
-            # Moonshine 123M load + round-trip transcription of Kokoro waveform
-            stt = MoonshineSTTEngine(paths=paths, custom_vocab=store.settings.custom_vocab)
+            # Parakeet TDT 0.6B v3 (E: backup STT) load + round-trip transcription of Kokoro waveform
+            stt = ParakeetSTTEngine(paths=paths, custom_vocab=store.settings.custom_vocab)
             try:
                 audio_16k = resample_to_16k(samples, sr)
                 transcript = stt.transcribe_array(audio_16k, sample_rate=16000)
                 stt_ok = ("spotify" in transcript.lower() and "music" in transcript.lower())
                 _record(
-                    "moonshine_123m",
+                    "parakeet_tdt_v3",
                     stt_ok,
                     {"model_dir": str(stt.model_dir), "transcript": transcript},
                 )

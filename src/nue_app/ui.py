@@ -80,7 +80,8 @@ from .hotkeys import (
     is_foreground_fullscreen,
 )
 from .media_smtc import MediaSMTCObserver, NowPlayingInfo
-from .stt_moonshine import MoonshineSTTEngine, clean_stutters_and_punctuate
+from .stt_moonshine import clean_stutters_and_punctuate
+from .stt_parakeet import ParakeetSTTEngine
 from .tts_kokoro import KokoroTTSEngine, get_voice_spec, voices_by_gender
 
 
@@ -1320,7 +1321,7 @@ class SettingsDialog(QDialog):
         mh.setStyleSheet("font-size: 13.5px; font-weight: 700;")
         ml.addWidget(mh)
 
-        locked_stt = QLabel("Built-in STT Engine: Moonshine English Small Streaming (123M) — Offline, pre-configured.")
+        locked_stt = QLabel("Built-in STT Engine: Parakeet TDT 0.6B v3 (int8 ONNX) — Offline, pre-configured.")
         locked_stt.setStyleSheet("color: #9F9A93; font-size: 11px;")
         ml.addWidget(locked_stt)
 
@@ -1655,7 +1656,7 @@ class SettingsDialog(QDialog):
 
     def _run_system_check(self) -> None:
         self._syscheck_btn.setEnabled(False)
-        self._syscheck_lbl.setText("Checking microphone, Moonshine 123M, Kokoro-82M, Qwen3.5-0.8B, and Online Kilo...")
+        self._syscheck_lbl.setText("Checking microphone, Parakeet TDT v3, Kokoro-82M, Qwen3.5-0.8B, and Online Kilo...")
 
         def _worker() -> None:
             p = self.agent.bridge.paths
@@ -1664,9 +1665,10 @@ class SettingsDialog(QDialog):
             qwen_live = self.agent.bridge.local_qwen.is_healthy(timeout=0.5)
             vis_ok = self.agent.bridge.local_qwen.vision_available
             eng_live = self.agent.bridge.is_engine_healthy(timeout=0.5)
+            parakeet_ok = (p.parakeet_dir / "encoder-model.int8.onnx").is_file()
             lines = [
                 f"[{'OK' if mics else 'WARN'}] Microphone devices detected: {len(mics)}",
-                f"[{'OK' if p.moonshine_dir.is_dir() else 'MISSING'}] Offline STT: Moonshine English Small Streaming (123M)",
+                f"[{'OK' if parakeet_ok else 'MISSING'}] Offline STT: Parakeet TDT 0.6B v3 (int8 ONNX)",
                 f"[{'OK' if p.kokoro_dir.is_dir() else 'MISSING'}] Offline TTS: Kokoro-82M (10 English voices)",
                 f"[{'OK' if qwen_ok else 'MISSING'}] Pre-installed Local LLM: Qwen3.5-0.8B ({'Running' if qwen_live else 'Ready on demand'})",
                 f"[{'OK' if vis_ok else 'WARN'}] Local Screen Vision: Qwen3.5-0.8B mmproj",
@@ -1864,16 +1866,17 @@ class NueWindow(QWidget):
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION}")
         self.setStyleSheet(_build_pill_stylesheet(s.hud_color))
 
-        icon_path = self.paths.brand_dir / "Nue.ico"
+        # Restore E: backup notch-mark pill icon first, falling back to Nue.ico
+        icon_path = self.paths.brand_dir / "notch-mark.png"
         if not icon_path.is_file():
-            icon_path = self.paths.brand_dir / "nue-icon.png"
+            icon_path = self.paths.brand_dir / "Nue.ico"
         if icon_path.is_file():
             self.setWindowIcon(QIcon(str(icon_path)))
 
         # Core engines (100% Nue-isolated)
         self.barge_in_guard = BargeInGuard()
         self.tts = KokoroTTSEngine(paths=self.paths, barge_in_guard=self.barge_in_guard)
-        self.stt = MoonshineSTTEngine(paths=self.paths, custom_vocab=s.custom_vocab)
+        self.stt = ParakeetSTTEngine(paths=self.paths, custom_vocab=s.custom_vocab)
         self.agent = DesktopAgent(
             settings_store=self.settings_store,
             db=self.db,
@@ -1975,10 +1978,11 @@ class NueWindow(QWidget):
         self._mcp_toast_timer.timeout.connect(self._poll_mcp_toast)
         self._mcp_toast_timer.start()
 
-        # Start global hotkeys, reminders, SMTC observer, Kokoro-82M TTS, and Qwen3.5-0.8B/Kilo warmup
+        # Start global hotkeys, reminders, SMTC observer, Parakeet STT, Kokoro-82M TTS, and Qwen3.5-0.8B/Kilo warmup
         self.hotkey_mgr.start()
         self.agent.start_background_services()
         self.media_observer.start()
+        self.stt.warm_up_async()
         self.tts.warm_up_async()
         self.agent.warm_up_backend_async(on_status=lambda lbl: self.mode_status_changed.emit(lbl))
 
@@ -2601,7 +2605,7 @@ class NueWindow(QWidget):
             self._repolish(self.mic_btn)
             self.mascot.set_mood("listening")
             self.pill_label.setText("Dictating..." if self._dictate_mode else "Listening...")
-            self.status_lbl.setText("Listening offline (Moonshine 123M)...")
+            self.status_lbl.setText("Listening offline (Parakeet TDT v3)...")
             self._sync_pill_mode()
         except Exception as exc:
             self.pill_label.setText("Mic error")

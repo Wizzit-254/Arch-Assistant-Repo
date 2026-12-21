@@ -11,6 +11,6 @@
 
 ## Pre-Installed Offline Stack (Zero Extra Downloads Required)
 - **Local AI:** Qwen3.5-0.8B (Q4_K_S) + Qwen3.5-0.8B vision projector (`mmproj`) running on Vulkan GPU or CPU
-- **Offline Speech-to-Text:** Moonshine English Small Streaming (123M)
+- **Offline Speech-to-Text:** Parakeet TDT 0.6B v3 (int8 ONNX via `onnx_asr`, restored from E: backup)
 - **Offline Text-to-Speech:** Kokoro-82M (int8 ONNX) with 10 built-in English voices
 - **Online Enhancement:** Automatic Kilo Code online gateway when Wi-Fi is connected (can be disabled via Offline-Only Mode)

@@ -15,10 +15,12 @@ hiddenimports = [
     'nue_app.productivity',
     'nue_app.media_smtc',
     'nue_app.mcp_server',
+    'nue_app.stt_parakeet',
+    'onnx_asr',
 ]
 hiddenimports += collect_submodules('nue_app')
 for pkg in (
-    'moonshine_voice',
+    'onnx_asr',
     'kokoro_onnx',
     'espeakng_loader',
     'phonemizer',

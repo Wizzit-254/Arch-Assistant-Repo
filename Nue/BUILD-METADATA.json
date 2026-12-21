@@ -1,11 +1,11 @@
 ﻿{
   "product": "Nue",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "schema": 4,
-  "ui": "nue-dynamic-island",
+  "ui": "nue-backup-pill-design",
   "local_llm": "Qwen3.5-0.8B-Q4_K_S",
   "local_vision": "Qwen3.5-0.8B-mmproj-F16",
-  "stt_engine": "moonshine-small-streaming-en-123m",
+  "stt_engine": "parakeet-tdt-0.6b-v3-int8-onnx",
   "tts_engine": "kokoro-82m-v1.0-int8-10voices",
-  "built_at": "2026-12-20T22:35:00Z"
+  "built_at": "2026-12-21T14:16:00Z"
 }

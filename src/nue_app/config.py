@@ -72,6 +72,7 @@ class RuntimePaths:
     brand_dir: Path
     speech_dir: Path
     moonshine_dir: Path
+    parakeet_dir: Path
     kokoro_dir: Path
     speech_manifest: Path
     backend_dir: Path
@@ -140,6 +141,7 @@ def resolve_runtime_paths() -> RuntimePaths:
     brand_dir = assets_dir / "brand"
     speech_dir = nue_dir / "runtime" / "speech"
     moonshine_dir = speech_dir / "moonshine"
+    parakeet_dir = speech_dir / "parakeet"
     kokoro_dir = speech_dir / "kokoro"
     speech_manifest = speech_dir / "speech_manifest.json"
 
@@ -162,6 +164,7 @@ def resolve_runtime_paths() -> RuntimePaths:
         brand_dir=brand_dir,
         speech_dir=speech_dir,
         moonshine_dir=moonshine_dir,
+        parakeet_dir=parakeet_dir,
         kokoro_dir=kokoro_dir,
         speech_manifest=speech_manifest,
         backend_dir=backend_dir,
