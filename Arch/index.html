@@ -2897,111 +2897,6 @@ html[data-theme="light"] .ag-composer-shell{
 .ag-cfm-btn{ font-family: var(--font-sans) !important; font-weight: 500 !important; border-radius: 8px !important; }
 
 /* ---- Search Overlay (Ctrl+K — Clean Arch aesthetic) ---- */
-
-/* ---- Offline / Hybrid Status Badge (Topbar) ---- */
-.net-status-badge{
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-dim);
-  background: rgba(255,255,255,0.05);
-  border: 1px solid var(--border);
-  cursor: pointer;
-  user-select: none;
-  margin-right: 6px;
-  transition: background .14s var(--ease), border-color .14s var(--ease), color .14s var(--ease);
-}
-.net-status-badge:hover{
-  background: rgba(255,255,255,0.09);
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-html[data-theme="light"] .net-status-badge{
-  background: rgba(35,33,28,0.05);
-}
-html[data-theme="light"] .net-status-badge:hover{
-  background: rgba(35,33,28,0.09);
-}
-.net-status-dot{
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #34c77b;
-  box-shadow: 0 0 0 3px rgba(52,199,123,0.16);
-  flex-shrink: 0;
-}
-.net-status-badge.is-hybrid .net-status-dot{
-  background: #d8a24a;
-  box-shadow: 0 0 0 3px rgba(216,162,74,0.16);
-}
-.net-status-badge.is-offline{
-  color: var(--text);
-  border-color: rgba(52,199,123,0.34);
-  background: rgba(52,199,123,0.08);
-}
-
-/* ---- Study Mode Selector Strip (Beyond the Right Answer) ---- */
-.study-mode-strip{
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 14px 8px;
-  flex-wrap: wrap;
-}
-.study-mode-label{
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-faint);
-  margin-right: 4px;
-}
-.sm-btn{
-  appearance: none;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-dim);
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  font-weight: 500;
-  padding: 4px 10px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: background .14s var(--ease), color .14s var(--ease), border-color .14s var(--ease);
-}
-.sm-btn:hover{
-  background: rgba(255,255,255,0.06);
-  color: var(--text);
-}
-html[data-theme="light"] .sm-btn:hover{
-  background: rgba(35,33,28,0.06);
-}
-.sm-btn.active{
-  background: rgba(52,199,123,0.13);
-  border-color: rgba(52,199,123,0.42);
-  color: var(--text);
-  font-weight: 600;
-}
-.sm-btn[data-mode="standard"].active{
-  background: rgba(255,255,255,0.10);
-  border-color: var(--border-strong);
-}
-html[data-theme="light"] .sm-btn[data-mode="standard"].active{
-  background: rgba(35,33,28,0.09);
-}
-.study-mode-hint{
-  font-size: 11.5px;
-  color: var(--text-faint);
-  margin-left: auto;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .mo-tier-tag{
   display: inline-block;
   font-size: 10px;
@@ -3018,43 +2913,16 @@ html[data-theme="light"] .sm-btn[data-mode="standard"].active{
 html[data-theme="light"] .mo-tier-tag{
   background: rgba(35,33,28,0.08);
 }
-.skill-row-card{
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 11px 13px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: rgba(255,255,255,0.025);
-  margin-bottom: 8px;
-}
-.skill-row-card b{
-  display: block;
-  font-size: 13px;
-  color: var(--text);
-  margin-bottom: 2px;
-}
-.skill-row-card span{
-  display: block;
-  font-size: 11.5px;
-  color: var(--text-dim);
-  line-height: 1.4;
-}
-.skill-cat-pill{
-  display: inline-block;
-  font-size: 10px;
+.skills-group-h{
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 1px 6px;
-  border-radius: 999px;
-  margin-left: 6px;
-  background: rgba(52,199,123,0.14);
-  color: #5ee29b;
+  color: var(--text-faint);
+  margin: 16px 2px 8px;
 }
-.skill-cat-pill.reasoning{
-  background: rgba(255,255,255,0.09);
-  color: var(--text-dim);
+.skills-group-h:first-child{
+  margin-top: 2px;
 }
 .search-overlay{
   background: rgba(18,18,16,0.58) !important;
@@ -3383,10 +3251,6 @@ html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{ background: rgba(0,0,0
         </svg>
       </div>
       <div class="topbar-spacer"></div>
-      <button type="button" class="net-status-badge is-offline" id="netStatusBadge" title="Click to toggle Offline-Only mode (zero outbound network calls)">
-        <span class="net-status-dot" aria-hidden="true"></span>
-        <span id="netStatusText">Offline · Local</span>
-      </button>
       <div class="topbar-icon" id="themeToggle" title="Toggle theme">
         <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="4"/>
@@ -3414,14 +3278,6 @@ html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{ background: rgba(0,0,0
             <div class="composer" id="composer">
               <textarea class="composer-input" id="input" placeholder="Ask Arch anything…" rows="1"></textarea>
               <div class="attach-chips" id="attachChips"></div>
-              <div class="study-mode-strip" data-study-strip="home" role="group" aria-label="Study mode">
-                <span class="study-mode-label">Mode</span>
-                <button type="button" class="sm-btn active" data-mode="standard">Direct</button>
-                <button type="button" class="sm-btn" data-mode="socratic-tutor">Socratic Tutor</button>
-                <button type="button" class="sm-btn" data-mode="misconception-diagnostic">Diagnose Mistake</button>
-                <button type="button" class="sm-btn" data-mode="prerequisite-check">Prerequisites</button>
-                <span class="study-mode-hint" data-study-hint>Standard study + reasoning checks</span>
-              </div>
                <div class="composer-bar">
                  <div class="composer-left">
                     <div class="tool-btn attach-btn" id="attachBtn" title="Attach files or folder">
@@ -3489,14 +3345,6 @@ html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{ background: rgba(0,0,0
             <div class="composer" id="composer2">
               <textarea class="composer-input" id="input2" placeholder="Reply to Arch…" rows="1"></textarea>
               <div class="attach-chips" id="attachChips2"></div>
-              <div class="study-mode-strip" data-study-strip="chat" role="group" aria-label="Study mode">
-                <span class="study-mode-label">Mode</span>
-                <button type="button" class="sm-btn active" data-mode="standard">Direct</button>
-                <button type="button" class="sm-btn" data-mode="socratic-tutor">Socratic Tutor</button>
-                <button type="button" class="sm-btn" data-mode="misconception-diagnostic">Diagnose Mistake</button>
-                <button type="button" class="sm-btn" data-mode="prerequisite-check">Prerequisites</button>
-                <span class="study-mode-hint" data-study-hint>Standard study + reasoning checks</span>
-              </div>
               <div class="composer-bar">
                 <div class="composer-left">
                    <div class="tool-btn attach-btn" id="attachBtn2" title="Attach files or folder">
@@ -3611,7 +3459,7 @@ html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{ background: rgba(0,0,0
       <div class="modal-card-header"><div><h2>Settings</h2><p>Choose how Arch acts and what it calls you.</p></div><div class="modal-close rippler" id="modalClose">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </div></div>
-      <div class="set-scroll"><section class="set-pane active" data-pane="general"><h3 class="pane-h">General</h3><p class="pane-sub">Appearance and how the interface behaves.</p><div class="set-card"><div class="set-row"><div class="sl"><b>Theme</b><span>Switch between the dark and light interface.</span></div><div class="seg" id="segTheme"><button data-t="dark">Dark</button><button data-t="light">Light</button></div></div><div class="set-row"><div class="sl"><b>Close sidebar after opening a section</b><span>The sidebar tucks away once your chat or library has loaded.</span></div><div class="sw" id="swAutoClose" role="switch" tabindex="0"></div></div><div class="set-row"><div class="sl"><b>Reduce motion</b><span>Turn off transitions and animated reveals.</span></div><div class="sw" id="swReduce" role="switch" tabindex="0"></div></div><div class="set-row"><div class="sl"><b>Offline-only mode</b><span>Block all outbound network calls and answer strictly with local models.</span></div><div class="sw" id="swOfflineOnly" role="switch" tabindex="0"></div></div><div class="set-row"><div class="sl"><b>Launch Nue on startup</b><span>Start Nue automatically when Windows starts.</span></div><div class="sw" id="swNueStartup" role="switch" tabindex="0"></div></div></div></section><section class="set-pane" data-pane="skills"><h3 class="pane-h">Learning Skills</h3><p class="pane-sub">Local pedagogical modes and reasoning protocols bundled in skills/installed.json.</p><div id="skillsManagerList"><div class="skills-empty">Loading local skills…</div></div><div class="skills-status" id="skillsManagerStatus"></div></section><section class="set-pane" data-pane="profile"><h3 class="pane-h">Profile</h3><p class="pane-sub">How Arch addresses you, and the language it replies in.</p><div class="set-card"><div class="profile-set">
+      <div class="set-scroll"><section class="set-pane active" data-pane="general"><h3 class="pane-h">General</h3><p class="pane-sub">Appearance and how the interface behaves.</p><div class="set-card"><div class="set-row"><div class="sl"><b>Theme</b><span>Switch between the dark and light interface.</span></div><div class="seg" id="segTheme"><button data-t="dark">Dark</button><button data-t="light">Light</button></div></div><div class="set-row"><div class="sl"><b>Close sidebar after opening a section</b><span>The sidebar tucks away once your chat or library has loaded.</span></div><div class="sw" id="swAutoClose" role="switch" tabindex="0"></div></div><div class="set-row"><div class="sl"><b>Reduce motion</b><span>Turn off transitions and animated reveals.</span></div><div class="sw" id="swReduce" role="switch" tabindex="0"></div></div><div class="set-row"><div class="sl"><b>Offline-only mode</b><span>Block all outbound network calls and answer strictly with local models.</span></div><div class="sw" id="swOfflineOnly" role="switch" tabindex="0"></div></div><div class="set-row"><div class="sl"><b>Launch Nue on startup</b><span>Start Nue automatically when Windows starts.</span></div><div class="sw" id="swNueStartup" role="switch" tabindex="0"></div></div></div></section><section class="set-pane" data-pane="skills"><h3 class="pane-h">Learning Skills</h3><p class="pane-sub">Toggle how Arch guides study sessions and verifies reasoning. Changes take effect immediately on your next reply.</p><div id="skillsManagerList"><div class="set-card"><div class="set-row"><div class="sl"><b>Loading local skills…</b><span>Reading bundled skills/installed.json</span></div></div></div></div><div class="skills-status" id="skillsManagerStatus"></div></section><section class="set-pane" data-pane="profile"><h3 class="pane-h">Profile</h3><p class="pane-sub">How Arch addresses you, and the language it replies in.</p><div class="set-card"><div class="profile-set">
       <div class="vp-field">
         <label for="nicknameInput">Call me</label>
         <input type="text" id="nicknameInput" placeholder="User" maxlength="32">
@@ -4959,8 +4807,8 @@ async function askChat(chat, opts){
     renderHistory();
     if(currentChatId === chat.id){ showView("chat"); scrollChatToBottom(true); }
 
-    // Online-only: summarize the sidebar title after the first reply
-    if(!chat._titled && !offlineOnlyMode && last && last.role === 'assistant'){
+    // Summarize the sidebar title after the first reply (works both online AND offline!)
+    if(!chat._titled && last && last.role === 'assistant'){
       maybeSummarizeChatTitle(chat);
     }
   };
@@ -5072,7 +4920,7 @@ function postApi(path, body){
 }
 
 function maybeSummarizeChatTitle(chat){
-  if(!chat || chat._titled || chat._titling || offlineOnlyMode) return;
+  if(!chat || chat._titled || chat._titling) return;
   const firstUser = (chat.messages || []).find(m => m.role === 'user');
   const firstAsst = (chat.messages || []).find(m => m.role === 'assistant' && m.text && m.text.trim());
   if(!firstUser) return;
@@ -5109,7 +4957,7 @@ function maybeSummarizeChatTitle(chat){
 }
 
 function backfillUntitledChats(){
-  if(offlineOnlyMode || !Array.isArray(chats)) return;
+  if(!Array.isArray(chats)) return;
   const pending = chats
     .filter(c => c && !c.archived && !c._titled && !c._titling && Array.isArray(c.messages) && c.messages.some(m => m.role === 'user'))
     .slice(0, 6);
@@ -6653,7 +6501,7 @@ const LANG_BY_EXT = {
 };
 
 /* =========================================================
-   MODEL / THINKING TIER SWITCHER & STUDY MODE ENGINE
+   MODEL / THINKING TIER SWITCHER & LEARNING SKILLS ENGINE
 ========================================================= */
 const models = [
   { name: 'Canto', tier: 'Fast', desc: 'Quick explanations, concept checks, summaries, and everyday study' },
@@ -6662,114 +6510,124 @@ const models = [
 ];
 let selectedModel = 'Canto';
 let selectedStudyMode = 'standard';
+let onlineGatewayAvailable = false;
+const PEDAGOGY_SKILL_IDS = ['socratic-tutor', 'misconception-diagnostic', 'prerequisite-check'];
+const PEDAGOGY_LABELS = {
+  'socratic-tutor': 'Socratic Tutor',
+  'misconception-diagnostic': 'Misconception Diagnostic',
+  'prerequisite-check': 'Prerequisite Mapper',
+};
+
 try {
   const savedStudy = localStorage.getItem('arch.studymode.v1');
-  if(savedStudy && ['standard','socratic-tutor','misconception-diagnostic','prerequisite-check'].includes(savedStudy)){
+  if(savedStudy && ['standard', ...PEDAGOGY_SKILL_IDS].includes(savedStudy)){
     selectedStudyMode = savedStudy;
   }
 } catch(err){}
-const STUDY_MODE_HINTS = {
-  'standard': 'Standard study + reasoning checks',
-  'socratic-tutor': 'Guides with hints before unlocking the final answer',
-  'misconception-diagnostic': 'Pinpoints the flawed assumption and verifies understanding',
-  'prerequisite-check': 'Maps foundational concepts before diving in',
-};
-function syncStudyModeUI(){
-  document.querySelectorAll('.sm-btn').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.mode === selectedStudyMode);
-  });
-  document.querySelectorAll('[data-study-hint]').forEach(el => {
-    el.textContent = t(STUDY_MODE_HINTS[selectedStudyMode] || STUDY_MODE_HINTS.standard);
-  });
-}
-document.querySelectorAll('.sm-btn').forEach(btn => {
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    selectedStudyMode = btn.dataset.mode || 'standard';
-    try { localStorage.setItem('arch.studymode.v1', selectedStudyMode); } catch(err){}
-    syncStudyModeUI();
-  });
-});
-syncStudyModeUI();
 
-let onlineGatewayAvailable = false;
-function updateNetStatusBadge(){
-  const badge = document.getElementById('netStatusBadge');
-  const txt = document.getElementById('netStatusText');
-  if(!badge || !txt) return;
-  const strictOffline = !!offlineOnlyMode || !onlineGatewayAvailable;
-  badge.classList.toggle('is-offline', strictOffline);
-  badge.classList.toggle('is-hybrid', !strictOffline);
-  if(offlineOnlyMode){
-    txt.textContent = t('Offline · Local');
-    badge.title = 'Offline-Only Mode active (zero outbound network calls — 100% local llama.cpp). Click to allow optional online mode.';
-  } else if(!onlineGatewayAvailable){
-    txt.textContent = t('Offline · Local');
-    badge.title = 'Running 100% offline with local Canto, Fennec, and Lithos models. Click to lock Offline-Only Mode.';
-  } else {
-    txt.textContent = t('Hybrid · Online');
-    badge.title = 'Local models + optional online gateway active. Click to switch to strict Offline-Only Mode.';
-  }
+function updateComposerSkillHint(){
+  const inp1 = document.getElementById('input');
+  const inp2 = document.getElementById('input2');
+  const label = PEDAGOGY_LABELS[selectedStudyMode];
+  if(inp1) inp1.placeholder = label ? (t('Ask Arch anything…') + ' · ' + label) : t('Ask Arch anything…');
+  if(inp2) inp2.placeholder = label ? (t('Reply to Arch…') + ' · ' + label) : t('Reply to Arch…');
 }
-const _netBadgeEl = document.getElementById('netStatusBadge');
-if(_netBadgeEl){
-  _netBadgeEl.addEventListener('click', () => {
-    offlineOnlyMode = !offlineOnlyMode;
-    const swOff = document.getElementById('swOfflineOnly');
-    if(swOff){ swOff.classList.toggle('on', offlineOnlyMode); swOff.setAttribute('aria-checked', offlineOnlyMode); }
-    try { localStorage.setItem('arch.offline.v1', offlineOnlyMode ? '1' : '0'); } catch(err){}
-    postApi('/api/offline-mode', { offline_only: offlineOnlyMode });
-    updateNetStatusBadge();
-    if(typeof showArchToast === 'function'){
-      showArchToast(offlineOnlyMode ? 'Offline-Only Mode enabled — zero outbound network calls.' : 'Hybrid Mode enabled — local models + optional online tools.');
-    }
-  });
+function syncStudyModeUI(){ updateComposerSkillHint(); }
+function updateNetStatusBadge(){}
+updateComposerSkillHint();
+
+const DEFAULT_LOCAL_SKILLS = [
+  { id: 'socratic-tutor', category: 'pedagogy', enabled: false, name: 'Socratic Tutor', description: 'Guides with targeted hints and questions before unlocking the final answer.' },
+  { id: 'misconception-diagnostic', category: 'pedagogy', enabled: false, name: 'Misconception Diagnostic', description: 'Pinpoints flawed assumptions in your work, explains why they happen, and checks understanding.' },
+  { id: 'prerequisite-check', category: 'pedagogy', enabled: false, name: 'Prerequisite Mapper', description: 'Breaks difficult topics into ordered foundation concepts before solving.' },
+  { id: 'maths-olympiad', category: 'reasoning', enabled: true, name: 'Math Olympiad Solver', description: 'Structured mathematical reasoning with counterexample checks.' },
+  { id: 'anti-hallucination', category: 'reasoning', enabled: true, name: 'Anti-Hallucination Protocol', description: 'Separates verified facts from inference and avoids fabricated sources.' },
+  { id: 'scientific-critical-thinking', category: 'reasoning', enabled: true, name: 'Scientific Critical Thinking', description: 'Evaluates methodology, confounding variables, and causation vs. correlation.' },
+  { id: 'explicit-iteration', category: 'reasoning', enabled: true, name: 'Explicit Iteration & Self-Verification', description: 'Self-critiques arithmetic, logic, and edge cases before finalizing.' },
+  { id: 'verification-rigoureuse', category: 'reasoning', enabled: true, name: 'Rigorous Verification', description: 'Adversarially checks proofs and derivations for hidden gaps.' },
+];
+
+function syncActivePedagogyFromList(arr){
+  const activePed = arr.find(s => PEDAGOGY_SKILL_IDS.includes(s.id) && s.enabled);
+  selectedStudyMode = activePed ? activePed.id : 'standard';
+  try { localStorage.setItem('arch.studymode.v1', selectedStudyMode); } catch(err){}
+  updateComposerSkillHint();
 }
-updateNetStatusBadge();
 
 async function loadSkillsManager(){
   const list = document.getElementById('skillsManagerList');
   const status = document.getElementById('skillsManagerStatus');
   if(!list) return;
+  let arr = DEFAULT_LOCAL_SKILLS.map(x => ({ ...x }));
   try {
     const r = await apiFetch('/api/skills');
-    if(!r.ok) throw new Error('skills unavailable');
-    const data = await r.json();
-    const arr = Array.isArray(data.skills) ? data.skills : [];
-    if(!arr.length){
-      list.innerHTML = '<div class="skills-empty">No local skills found.</div>';
-      return;
+    if(r && r.ok){
+      const data = await r.json();
+      if(Array.isArray(data.skills) && data.skills.length){
+        arr = data.skills;
+      }
     }
+  } catch(e){}
+
+  syncActivePedagogyFromList(arr);
+
+  const renderSkillsList = () => {
     list.innerHTML = '';
-    arr.forEach(sk => {
+    const groups = [
+      { title: 'Study Modes', items: arr.filter(s => s.category === 'pedagogy' || PEDAGOGY_SKILL_IDS.includes(s.id)) },
+      { title: 'Reasoning Protocols', items: arr.filter(s => !(s.category === 'pedagogy' || PEDAGOGY_SKILL_IDS.includes(s.id))) },
+    ];
+    groups.forEach(g => {
+      if(!g.items.length) return;
+      const h = document.createElement('div');
+      h.className = 'skills-group-h';
+      h.textContent = g.title;
+      list.appendChild(h);
+
       const card = document.createElement('div');
-      card.className = 'skill-row-card';
-      const cat = sk.category === 'pedagogy' ? 'Pedagogy' : 'Reasoning';
-      const catCls = sk.category === 'pedagogy' ? '' : ' reasoning';
-      const info = document.createElement('div');
-      info.innerHTML = `<b>${escapeHtml(sk.name || sk.id)}<span class="skill-cat-pill${catCls}">${cat}</span></b><span>${escapeHtml(sk.description || (sk.system_prompt || '').slice(0, 120))}</span>`;
-      const sw = document.createElement('div');
-      sw.className = 'sw' + (sk.enabled ? ' on' : '');
-      sw.setAttribute('role', 'switch');
-      sw.setAttribute('tabindex', '0');
-      sw.setAttribute('aria-checked', sk.enabled ? 'true' : 'false');
-      const toggleFn = async () => {
-        const next = !sk.enabled;
-        sk.enabled = next;
-        sw.classList.toggle('on', next);
-        sw.setAttribute('aria-checked', next ? 'true' : 'false');
-        await postApi('/api/skills/toggle', { id: sk.id, enabled: next });
-        if(status) status.textContent = (sk.name || sk.id) + (next ? ' enabled.' : ' disabled.');
-      };
-      sw.addEventListener('click', toggleFn);
-      sw.addEventListener('keydown', (e) => { if(e.key === ' ' || e.key === 'Enter'){ e.preventDefault(); toggleFn(); } });
-      card.appendChild(info);
-      card.appendChild(sw);
+      card.className = 'set-card';
+      g.items.forEach(sk => {
+        const row = document.createElement('div');
+        row.className = 'set-row';
+        const sl = document.createElement('div');
+        sl.className = 'sl';
+        sl.innerHTML = `<b>${escapeHtml(sk.name || sk.id)}</b><span>${escapeHtml(sk.description || (sk.system_prompt || '').slice(0, 120))}</span>`;
+        const sw = document.createElement('div');
+        sw.className = 'sw' + (sk.enabled ? ' on' : '');
+        sw.setAttribute('role', 'switch');
+        sw.setAttribute('tabindex', '0');
+        sw.setAttribute('aria-checked', sk.enabled ? 'true' : 'false');
+
+        const toggleFn = async () => {
+          const next = !sk.enabled;
+          const isPed = PEDAGOGY_SKILL_IDS.includes(sk.id);
+          // Pedagogical modes are mutually exclusive so enabling one gives a crisp, unambiguous behavior change.
+          if(isPed && next){
+            for(const other of arr){
+              if(other.id !== sk.id && PEDAGOGY_SKILL_IDS.includes(other.id) && other.enabled){
+                other.enabled = false;
+                postApi('/api/skills/toggle', { id: other.id, enabled: false });
+              }
+            }
+          }
+          sk.enabled = next;
+          syncActivePedagogyFromList(arr);
+          renderSkillsList();
+          await postApi('/api/skills/toggle', { id: sk.id, enabled: next });
+          const msg = (sk.name || sk.id) + (next ? ' enabled — active on your next reply.' : ' disabled.');
+          if(status) status.textContent = msg;
+          if(typeof showArchToast === 'function') showArchToast(msg);
+        };
+        sw.addEventListener('click', toggleFn);
+        sw.addEventListener('keydown', (e) => { if(e.key === ' ' || e.key === 'Enter'){ e.preventDefault(); toggleFn(); } });
+        row.appendChild(sl);
+        row.appendChild(sw);
+        card.appendChild(row);
+      });
       list.appendChild(card);
     });
-  } catch(e){
-    list.innerHTML = '<div class="skills-empty">Connect to Arch engine to manage local skills.</div>';
-  }
+  };
+  renderSkillsList();
 }
 
 const modelPill = document.getElementById('modelPill');
@@ -7420,7 +7278,7 @@ function get(k,d){try{var v=ls.getItem(k);return v===null?d:v}catch(e){return d}
 function put(k,v){try{ls.setItem(k,v)}catch(e){}}
 document.querySelectorAll('.set-tab').forEach(function(t){t.addEventListener('click',function(){
 document.querySelectorAll('.set-tab').forEach(function(x){x.classList.toggle('active',x===t)});
-document.querySelectorAll('.set-pane').forEach(function(p){p.classList.toggle('active',p.dataset.pane===t.dataset.pane)});});});
+document.querySelectorAll('.set-pane').forEach(function(p){p.classList.toggle('active',p.dataset.pane===t.dataset.pane)});if(t.dataset.pane==='skills'&&typeof loadSkillsManager==='function')loadSkillsManager();});});
 var auto=$('swAutoClose'),red=$('swReduce'),offSw=$('swOfflineOnly'),nueStartSw=$('swNueStartup');
 function setSw(el,on){if(!el)return;el.classList.toggle('on',on);el.setAttribute('aria-checked',on)}
 var autoOn=get('arch.ui.autoclose','1')==='1',redOn=get('arch.ui.reduce','0')==='1',nueStartOn=false,nueStartBusy=false;

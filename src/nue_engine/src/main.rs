@@ -5297,8 +5297,8 @@ fn handle_request(
                 "online_available": online_available,
             })).unwrap())
         }
-        // Summarize a chat's first turn into a crisp 2-to-5-word Gemini-style
-        // sidebar title (ONLINE ONLY — zero egress when offline).
+        // Summarize a chat's first turn into a crisp 2-to-5-word sidebar title
+        // (supports BOTH online gateway AND 100% offline local llama.cpp models).
         ("POST", "/api/title") => {
             let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
             let req_offline = payload.get("offline_only").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -5312,10 +5312,7 @@ fn handle_request(
                 active_profile_language()
             };
 
-            if offline_only || user_text.is_empty()
-                || net::check_egress(online_url(), offline_only).is_err()
-                || net::enforce_api_budget().is_err()
-            {
+            if user_text.is_empty() {
                 return (
                     200,
                     "application/json".to_string(),
@@ -5325,7 +5322,7 @@ fn handle_request(
 
             let u_snip: String = user_text.chars().take(320).collect();
             // Strip fenced code / HTML dumps from assistant_text so the title model
-            // focuses purely on the conversation topic and responds in ~1.5s.
+            // focuses purely on the conversation topic and responds fast.
             let plain_asst = assistant_text
                 .split("```")
                 .next()
@@ -5360,41 +5357,8 @@ fn handle_request(
                 }
             ]);
 
-            let client = net::client();
-            let mut generated = String::new();
-            for &model_name in &[
-                ONLINE_FAST_MODEL,
-                ONLINE_FALLBACK_MODEL_2,
-                ONLINE_MODEL,
-                ONLINE_FALLBACK_MODEL,
-            ] {
-                let req_body = json!({
-                    "model": model_name,
-                    "messages": title_msgs,
-                    "max_tokens": 1024,
-                    "temperature": 0.2,
-                    "top_p": 0.9,
-                    "reasoning": {"effort": "low"},
-                    "stream": false,
-                });
-                let Ok(resp) = client
-                    .post(online_url())
-                    .timeout(Duration::from_secs(20))
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "application/json")
-                    .json(&req_body)
-                    .send()
-                else {
-                    continue;
-                };
-                if !resp.status().is_success() {
-                    continue;
-                }
-                let Ok(data) = resp.json::<serde_json::Value>() else {
-                    continue;
-                };
-                let raw = online_content_only_text(&data);
-                let clean = strip_markdown_prose(&strip_thinking(&raw))
+            let sanitize_title = |raw: &str| -> Option<String> {
+                let clean = strip_markdown_prose(&strip_thinking(raw))
                     .lines()
                     .find(|l| !l.trim().is_empty())
                     .unwrap_or("")
@@ -5408,11 +5372,109 @@ fn handle_request(
                     .unwrap_or(&clean)
                     .trim()
                     .to_string();
-                if clean.chars().count() >= 2 && clean.chars().count() <= 56 {
-                    net::charge_api_request();
-                    set_online_reachable(true);
-                    generated = clean;
-                    break;
+                let len = clean.chars().count();
+                if (2..=56).contains(&len) {
+                    Some(clean)
+                } else {
+                    None
+                }
+            };
+
+            let mut generated = String::new();
+            let can_use_online = !offline_only
+                && net::check_egress(online_url(), offline_only).is_ok()
+                && net::enforce_api_budget().is_ok();
+
+            if can_use_online {
+                let client = net::client();
+                for &model_name in &[
+                    ONLINE_FAST_MODEL,
+                    ONLINE_FALLBACK_MODEL_2,
+                    ONLINE_MODEL,
+                    ONLINE_FALLBACK_MODEL,
+                ] {
+                    let req_body = json!({
+                        "model": model_name,
+                        "messages": title_msgs,
+                        "max_tokens": 1024,
+                        "temperature": 0.2,
+                        "top_p": 0.9,
+                        "reasoning": {"effort": "low"},
+                        "stream": false,
+                    });
+                    let Ok(resp) = client
+                        .post(online_url())
+                        .timeout(Duration::from_secs(20))
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "application/json")
+                        .json(&req_body)
+                        .send()
+                    else {
+                        continue;
+                    };
+                    if !resp.status().is_success() {
+                        continue;
+                    }
+                    let Ok(data) = resp.json::<serde_json::Value>() else {
+                        continue;
+                    };
+                    let raw = online_content_only_text(&data);
+                    if let Some(clean) = sanitize_title(&raw) {
+                        net::charge_api_request();
+                        set_online_reachable(true);
+                        generated = clean;
+                        break;
+                    }
+                }
+            }
+
+            // Offline (or online fallback): summarize locally with the warm in-process llama.cpp model
+            // (zero network egress, non-thinking fast budget).
+            if generated.is_empty() {
+                if let Some(raw_local) = local_llm::chat_complete_for_model(
+                    &app_root(),
+                    false,
+                    &title_msgs,
+                    0.2,
+                    64,
+                    false,
+                    false,
+                    30,
+                ) {
+                    if let Some(clean) = sanitize_title(&raw_local) {
+                        generated = clean;
+                    }
+                }
+            }
+
+            // Deterministic zero-latency fallback if local inference was busy/empty
+            if generated.is_empty() {
+                let mut trimmed = u_snip.as_str();
+                for prefix in [
+                    "please ", "can you ", "could you ", "help me ", "explain ",
+                    "tell me about ", "what is ", "what are ", "how do i ", "how to ",
+                    "solve ", "i need help with ",
+                ] {
+                    if trimmed.to_ascii_lowercase().starts_with(prefix) && trimmed.len() > prefix.len() + 3 {
+                        trimmed = trimmed[prefix.len()..].trim();
+                    }
+                }
+                let words: Vec<String> = trimmed
+                    .split_whitespace()
+                    .take(5)
+                    .map(|w| {
+                        let clean_w = w.trim_matches(|c: char| matches!(c, '?' | '.' | '!' | ',' | '"' | '\''));
+                        let mut cs = clean_w.chars();
+                        match cs.next() {
+                            Some(first) => first.to_uppercase().collect::<String>() + cs.as_str(),
+                            None => String::new(),
+                        }
+                    })
+                    .filter(|w| !w.is_empty())
+                    .collect();
+                let fallback = words.join(" ");
+                if fallback.chars().count() >= 2 {
+                    generated = fallback.chars().take(52).collect();
                 }
             }
 

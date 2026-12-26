@@ -9,20 +9,24 @@ Arch is an **offline-first, all-around educational and general-purpose desktop A
 
 ## Screenshots
 
-| Offline Misconception Diagnosis (MathJax + Study Mode) | Thinking Tier Selector (`Canto` · `Fennec` · `Lithos`) |
+| Offline Misconception Diagnosis (MathJax + Learning Skills) | Thinking Tier Selector (`Canto` · `Fennec` · `Lithos`) |
 | :---: | :---: |
 | ![Arch Offline Misconception Diagnostic](docs/screenshots/arch-socratic-offline.png) | ![Arch Thinking Tiers](docs/screenshots/arch-model-tiers.png) |
 
-| Native Kiswahili Localization (11 UI Languages) | Nue Screen-Aware Offline Voice Study Companion |
+| Blended Learning Skills Panel (`Settings → Learning Skills`) | Native Kiswahili Localization (11 UI Languages) |
 | :---: | :---: |
-| ![Arch Kiswahili UI](docs/screenshots/arch-kiswahili.png) | ![Nue Educational Workflow](docs/screenshots/nue-education-workflow.png) |
+| ![Arch Learning Skills Settings](docs/screenshots/arch-learning-skills.png) | ![Arch Kiswahili UI](docs/screenshots/arch-kiswahili.png) |
+
+| Nue Screen-Aware Offline Voice Study Companion |
+| :---: |
+| ![Nue Educational Workflow](docs/screenshots/nue-education-workflow.png) |
 
 ---
 
 ## Why Arch & Nue? ("Build Beyond the Right Answer")
 
-1. **Solves the Offline Access & Privacy Barrier:** Students in offline classrooms, rural areas, or bandwidth-limited computer labs cannot rely on cloud-only AI. Arch enforces a native Rust **zero-egress Offline-Only gate** (`src/nue_engine/src/net.rs`) toggled right from the topbar (`Offline · Local` badge). One download (< 2 GiB) can be copied via USB flash drive across an entire school computer lab.
-2. **Fixes the Homework Answer-Dumping Trap:** Standard chatbots answer homework immediately without checking understanding. Arch ships native pedagogical skills inside [`skills/installed.json`](skills/installed.json) exposed right inside the composer:
+1. **Solves the Offline Access & Privacy Barrier:** Students in offline classrooms, rural areas, or bandwidth-limited computer labs cannot rely on cloud-only AI. Arch enforces a native Rust **zero-egress Offline-Only gate** (`src/nue_engine/src/net.rs`) toggled right in **Settings → General → Offline-Only Mode**. One download (< 2 GiB) can be copied via USB flash drive across an entire school computer lab.
+2. **Fixes the Homework Answer-Dumping Trap:** Standard chatbots answer homework immediately without checking understanding. Arch ships native pedagogical skills inside [`skills/installed.json`](skills/installed.json), toggled cleanly under **Settings → Learning Skills** (applying immediately on your next reply):
    - **`socratic-tutor` (Socratic Tutor):** Overrides Arch's default direct-answer policy, refuses to dump the final solution on turn 1, asks for the learner's intuition, gives one targeted hint, and unlocks full verification only after demonstrated reasoning.
    - **`misconception-diagnostic` (Diagnose Mistake):** Pinpoints the exact false assumption in flawed student work, explains *why* the mental trap occurs, repairs the step, and closes with a 1-question check.
    - **`prerequisite-check` (Prerequisite Mapper):** Breaks difficult concepts into 3–5 ordered foundational prerequisites with a diagnostic starter question.
