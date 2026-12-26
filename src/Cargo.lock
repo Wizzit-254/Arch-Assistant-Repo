@@ -758,6 +758,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nue_helper"
+version = "2.0.0"
+dependencies = [
+ "nue_automation",
+ "serde_json",
+]
+
+[[package]]
 name = "nue_secure"
 version = "0.1.0"
 dependencies = [
@@ -771,6 +779,23 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nue_tts"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "nue_updater"
+version = "3.5.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

@@ -26,18 +26,19 @@ if (-not (Test-Path $cargo)) {
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
 $env:RUSTFLAGS = "--remap-path-prefix=$appRoot=/arch --remap-path-prefix=$cargoHome=/cargo --remap-path-prefix=$($env:USERPROFILE)=/user"
 
-foreach ($crate in @('nue_engine', 'nue_brain', 'nue_secure', 'nue_system', 'nue_automation')) {
+foreach ($crate in @('nue_engine', 'nue_brain', 'nue_secure', 'nue_system', 'nue_automation', 'nue_helper', 'nue_tts', 'nue_updater')) {
     $manifest = Join-Path $rust "$crate\Cargo.toml"
     Write-Host "=== building $crate ==="
     & $cargo build --release --manifest-path $manifest
     if ($LASTEXITCODE -ne 0) { throw "$crate failed to build (exit $LASTEXITCODE)" }
 
-    $built = Join-Path $target "$crate.exe"
+    $binName = if ($crate -eq 'nue_updater') { 'updater.exe' } else { "$crate.exe" }
+    $built = Join-Path $target $binName
     if (-not (Test-Path $built)) { throw "$built was not produced" }
 
-    Copy-Item $built (Join-Path $backend "$crate.exe") -Force
+    Copy-Item $built (Join-Path $backend $binName) -Force
     $size = [math]::Round((Get-Item $built).Length / 1MB, 2)
-    Write-Host "    -> $backend\$crate.exe  ($size MB)"
+    Write-Host "    -> $backend\$binName  ($size MB)"
 }
 
 Write-Host ""

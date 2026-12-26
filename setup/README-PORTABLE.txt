@@ -5,8 +5,8 @@
   WHAT TO COPY
   -------------
   Copy the WHOLE "Arch-Assistant-App" folder. Everything needed is inside it:
-  the Electron app, the Rust backend, the Kokoro voice model, the local Qwen
-  model, the LaTeX renderer, the recorded voice pack and the intro clip.
+  the Electron app, the Rust backend, the Kokoro voice model, the local Qwen3
+  models, and the MathJax LaTeX renderer.
 
   Keep the folder structure intact - the app finds its files relative to
   its own location, so it can live on a USB stick, D:\, E:\ or anywhere.
@@ -28,7 +28,7 @@
     * run a quick voice test
 
   Requirements on the new computer: Windows 10/11 and an internet connection
-  for the online brain. The offline brain (Qwen3.5-0.8B) works with no
+  for the online brain. The offline brain (Qwen3 1.7B) works with no
   internet at all.
 
 
@@ -38,42 +38,28 @@
   Nue\Nue.exe        the Nue voice & Cowork bar
 
 
-  THE TWO BRAINS
-  --------------
-  There is no "online" entry in the model picker. The picker picks the
-  PERSONA (Terra 5.3 / Chen Instruct 3 / Fable 5.1); the provider is
-  automatic:
+  THE THINKING TIERS
+  ------------------
+  Pick a thinking tier (Canto / Fennec / Lithos) and an optional Study Mode
+  (Direct, Socratic Tutor, Diagnose Mistake, Prerequisites):
 
-      with internet   -> Nemotron 3.5 Super VL through the online gateway
-      without internet -> the local Qwen3.5-0.8B model
+      Canto  (Fast)          -> Qwen3-1.7B-Q4_K_M.gguf (1.11 GB)
+      Fennec (Reliable)      -> Qwen3-1.7B-Q4_K_M.gguf (shared weights, deeper protocol)
+      Lithos (High Thinking) -> Lithos-Math-1.5B.gguf (Qwen2.5-Math-1.5B-Instruct IQ4_XS, 896 MB)
+      Optional Online (BYOK) -> Nemotron 3.5 Super VL when online and Offline-Only mode is off
 
-  If the online call fails, the engine silently falls back to the local
-  model, so a chat never comes back empty.
+  In Offline-Only mode (or without internet), Arch answers 100% locally with
+  zero outbound network calls.
 
 
   THE OFFLINE MODELS
   ------------------
-  The offline brains are the real local models, and they travel with this
-  folder in ollama\models :
+  The offline brains run directly from bundled GGUF weights under
+  Nue\runtime\models\ with no Ollama dependency:
 
-      Terra 5.3         ->  ollama model "luna"   (dolphin-phi 2.7b)
-      Chen Instruct 3   ->  ollama model "mushy"  (dolphin-phi 2.7b)
-      Fable 5.1         ->  ollama model "wun"    (dolphin-mistral 7b)
-
-  They are created from the Modelfiles in Nue\runtime\models\llm, which
-  carry each persona's system prompt - including the author and the Arch
-  people knowledge - so the offline brains know the same things as the
-  online one.
-
-  If the persona manifests are missing, SETUP.cmd recreates them. If a base
-  model is missing too, pull it once with:
-
-      set OLLAMA_MODELS=<this folder>\ollama\models
-      ollama\ollama.exe pull dolphin-phi:2.7b-v2.6-q4_K_S
-      ollama\ollama.exe pull dolphin-mistral:7b-v2.8-q4_K_S
-
-  A compact bundled model (Qwen3.5-0.8B via Nue\runtime\vision\nue_vision.exe)
-  is used on demand for offline vision or as a fallback if Ollama cannot start.
+      Primary Math, LaTeX & Coding -> Nue\runtime\models\llm\Qwen3-1.7B-Q4_K_M.gguf
+      On-demand Offline Vision     -> Nue\runtime\models\llm\Qwen3.5-0.8B-Q4_K_S.gguf
+                                    + Nue\runtime\models\llm-vision\Qwen3.5-0.8B-mmproj-F16.gguf
 
   Set NEXUS_FORCE_OFFLINE=1 in the environment to keep the local brain in
   charge even when the internet is up.
@@ -108,8 +94,7 @@
 
   MADE BY
   -------
-  Trevor Mwengi Kising'u - every persona in this app (Terra 5.3, Chen
-  Instruct 3, Fable 5.1 and the online Nemotron brain) knows it and will
-  say so when asked.
+  Trevor Kising'u - Arch (Canto, Fennec, Lithos) and Nue are built for
+  offline-first education and everyday productivity. https://arch-ai.co.ke
 
 ================================================================================

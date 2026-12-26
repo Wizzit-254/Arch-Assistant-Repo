@@ -1,12 +1,28 @@
-# Nue System Requirements & Troubleshooting
+# Nue Troubleshooting
 
-## Requirements
-- **OS:** Windows 10 (2004+) or Windows 11 (64-bit)
-- **CPU / RAM:** Intel Core i3 (12th gen or equivalent) or newer, 8 GB RAM minimum (16 GB recommended)
-- **Storage:** ~1.2 GB free disk space (includes pre-installed Qwen3.5-0.8B text + vision, Moonshine 123M STT, and Kokoro-82M TTS)
+## Nue does not appear or fails to start
 
-## Quick Troubleshooting
-- **Run System Check:** Open Settings -> System Check to verify your microphone, Moonshine 123M STT, Kokoro-82M TTS, Qwen3.5-0.8B local engine, Online Kilo status, and global hotkeys.
-- **Pill Off-Screen:** Right-click the Nue system tray icon and choose **Show & Center Pill**.
-- **Self-Test:** Run `Nue.exe --self-test` in a terminal to emit a full JSON diagnostic report.
-- **Logs:** Startup and crash diagnostics are saved locally under `%LOCALAPPDATA%\Nue App\logs\`.
+- Check the top-center of your primary monitor for the floating obsidian pill and check the Windows system tray for the Nue icon.
+- Launching `Nue.exe` twice brings the existing instance to the foreground rather than starting a duplicate process.
+- Inspect local logs under `%LOCALAPPDATA%\Nue App\logs` (or `%LOCALAPPDATA%\Arch\logs`).
+- Verify the local engine is reachable on `127.0.0.1:9332` (`GET /api/health`).
+
+## Voice listening or dictation does not insert text
+
+- Ensure the target text field (Notepad, Word, IDE, browser) has the cursor focused before activating **Dictate**.
+- In Windows Settings → Privacy & security → Microphone, allow desktop apps to access the microphone and verify your default input device.
+- Speak naturally; Silero VAD detects speech onset and cuts off Kokoro narration immediately when you interrupt.
+
+## Screen understanding or offline model is slow
+
+- On 8 GB CPU-only laptops, the first screen-understanding request lazily loads `Qwen3.5-0.8B` (`nue_vision.exe`) and takes a few seconds to warm up; subsequent turns are faster.
+- The vision sidecar automatically unloads after 180 seconds of inactivity to keep RAM free for other study apps.
+
+## Updating Nue
+
+Run `backend\updater.exe --app nue` (or launch the bundled updater from the install directory). It verifies downloads before touching your existing install, preserves local models and user history, and automatically rolls back if an update fails.
+
+## Contact
+
+- GitHub: https://github.com/Wizzit-254/Arch-Assistant-Repo
+- Email: trevorkisingu@gmail.com

@@ -134,13 +134,10 @@ fn try_extract_openai_tool_calls(raw: &str, tools: &[Value]) -> Option<Value> {
 }
 
 fn forward_vision_sidecar(payload: &Value, stream: &mut TcpStream, cors_origin: Option<&str>, want_stream: bool) -> bool {
-    if !crate::ensure_vision_sidecar_on_demand() {
+    let Some(port) = crate::local_llm::ensure_vision_server(&crate::app_root(), 30_000) else {
         return false;
-    }
-    if !crate::wait_for_sidecar(crate::SIDECAR_PORT, 15000) {
-        return false;
-    }
-    let url = format!("http://127.0.0.1:{}/v1/chat/completions", crate::SIDECAR_PORT);
+    };
+    let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
     let mut fwd = payload.clone();
     if let Some(obj) = fwd.as_object_mut() {
         obj.insert("model".into(), json!("nue-local1"));
@@ -222,7 +219,7 @@ pub fn handle_openai_passthrough(
         return;
     }
 
-    // 1. Online path -> Nemotron 3.5 Super VL (supports vision, tools, response_format, streaming, deep_think).
+    // 1. Online path -> Kilo Code Gateway with multi-model fallback and Credential Manager auth.
     if !force_local
         && !offline_only
         && crate::net::check_egress(crate::online_url(), req_offline_only).is_ok()
@@ -238,29 +235,50 @@ pub fn handle_openai_passthrough(
             } else {
                 crate::ONLINE_MAX_TOKENS
             });
-        let mut fwd = crate::build_online_payload(&messages, requested_max, deep_think, want_stream);
-        if let Some(obj) = fwd.as_object_mut() {
-            if let Some(temp) = payload.get("temperature").and_then(|v| v.as_f64()) {
-                obj.insert("temperature".into(), json!(temp));
-            }
-            for k in ["tools", "tool_choice", "response_format", "top_p", "stop"] {
-                if let Some(v) = payload.get(k) {
-                    if !v.is_null() {
-                        obj.insert(k.to_string(), v.clone());
+        let has_img = messages_have_image_url(&messages);
+        let candidates: &[&str] = if has_img {
+            crate::ONLINE_VISION_MODELS
+        } else {
+            &[
+                crate::ONLINE_MODEL,
+                "particle-ai/particle-1:free",
+                "reflection/beam-contributor",
+                "kilo-auto/free",
+            ]
+        };
+        let timeout_secs = if deep_think { 180 } else { 90 };
+        let has_key = !crate::net::online_key().is_empty();
+        for &cand in candidates {
+            let mut fwd = crate::build_online_payload_for_model(cand, &messages, requested_max, deep_think, want_stream);
+            if let Some(obj) = fwd.as_object_mut() {
+                if let Some(temp) = payload.get("temperature").and_then(|v| v.as_f64()) {
+                    obj.insert("temperature".into(), json!(temp));
+                }
+                for k in ["tools", "tool_choice", "response_format", "top_p", "stop"] {
+                    if let Some(v) = payload.get(k) {
+                        if !v.is_null() {
+                            obj.insert(k.to_string(), v.clone());
+                        }
                     }
                 }
             }
-        }
-        let timeout_secs = if deep_think { 180 } else { 120 };
-        if let Ok(mut resp) = crate::net::client()
-            .post(crate::online_url())
-            .timeout(Duration::from_secs(timeout_secs))
-            .header("Content-Type", "application/json")
-            .header("Accept", if want_stream { "text/event-stream" } else { "application/json" })
-            .json(&fwd)
-            .send()
-        {
-            if resp.status().is_success() {
+            for use_auth in if has_key { [true, false].as_slice() } else { [false].as_slice() } {
+                let req = crate::net::apply_kilo_auth(
+                    crate::net::client()
+                        .post(crate::online_url())
+                        .timeout(Duration::from_secs(timeout_secs))
+                        .header("Content-Type", "application/json")
+                        .header("Accept", if want_stream { "text/event-stream" } else { "application/json" }),
+                    *use_auth,
+                );
+                let Ok(mut resp) = req.json(&fwd).send() else { break };
+                let status = resp.status();
+                if *use_auth && (status.as_u16() == 401 || status.as_u16() == 403) {
+                    continue;
+                }
+                if !status.is_success() {
+                    break;
+                }
                 let ctype = resp
                     .headers()
                     .get("content-type")
@@ -313,6 +331,7 @@ pub fn handle_openai_passthrough(
                         return;
                     }
                 }
+                break;
             }
         }
         crate::set_online_reachable(false);
@@ -325,7 +344,7 @@ pub fn handle_openai_passthrough(
         }
     }
 
-    // 3. Offline tools / response_format -> local Ollama (`luna`/`mushy`/`wun`) adapted back to OpenAI format.
+    // 3. Offline tools / response_format -> local GGUF (`qwen3`/`luna`/`mushy`) adapted back to OpenAI format.
     let tools_arr = payload
         .get("tools")
         .and_then(|v| v.as_array())
@@ -363,8 +382,9 @@ pub fn handle_openai_passthrough(
     }
 
     let persona_name = match requested_model.to_ascii_lowercase().as_str() {
-        m if m.contains("mushy") || m.contains("chen") => "mushy",
-        m if m.contains("wun") || m.contains("fable") => "wun",
+        m if m.contains("fable") || m.contains("lithos") => "fable",
+        m if m.contains("mushy") || m.contains("chen") || m.contains("fennec") => "mushy",
+        m if m.contains("qwen") || m.contains("math") || m.contains("code") || m.contains("wun") => "qwen3",
         _ => "luna",
     };
     let temp = payload.get("temperature").and_then(|v| v.as_f64()).unwrap_or(0.2);

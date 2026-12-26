@@ -472,6 +472,9 @@ class FastPathRouter:
         if m:
             target = m.group(1).strip().rstrip(".!?")
             low = target.lower()
+            # Never hijack app-internal actions like "start recording" or "open settings in OBS" as simple app launches
+            if re.search(r"\b(?:recording|streaming|broadcast|scene|source|filter|chat|dm|post|comment|upload|download|in\s+\w+|on\s+\w+|and\s+)\b", low):
+                return None
             if low in _SITE_SHORTCUTS:
                 return RoutedCommand(intent="open_url", args={"url": _SITE_SHORTCUTS[low], "label": target}, raw_text=clean)
             return RoutedCommand(intent="open_app", args={"query": target}, raw_text=clean)
@@ -480,6 +483,9 @@ class FastPathRouter:
         if m:
             target = m.group(1).strip().rstrip(".!?")
             low = target.lower()
+            # Never hijack multi-step app/social requests like "go to Instagram and reply to Alex"
+            if re.search(r"\b(?:and\s+|then\s+|to\s+(?:click|type|reply|post|send|search|watch|play|edit|change))\b", low):
+                return None
             if low in _SITE_SHORTCUTS:
                 return RoutedCommand(intent="open_url", args={"url": _SITE_SHORTCUTS[low], "label": target}, raw_text=clean)
             return RoutedCommand(intent="switch_app", args={"query": target}, raw_text=clean)
@@ -540,7 +546,9 @@ class FastPathRouter:
         m = self._RE_CLICK_UI.match(clean)
         if m:
             target_ui = m.group(1).strip()
-            if target_ui and len(target_ui) <= 60:
+            # If the user names another app/location ("click Settings in Discord", "click the first video on YouTube"),
+            # escalate directly to the universal visual clicking agent instead of single-window UIA click_ui.
+            if target_ui and len(target_ui) <= 60 and not re.search(r"\b(?:in|on|from|inside|and)\s+\w+", target_ui, re.I):
                 return RoutedCommand(intent="click_ui", args={"query": target_ui}, raw_text=clean)
 
         m = self._RE_DICTATE.match(clean)
@@ -753,6 +761,69 @@ class DesktopAgent:
 
         self._cancel_event = threading.Event()
         self._active_session_id = db.get_or_create_active_session()
+        self._agent_service = None
+        self._agent_pipe_client = None
+        self._agent_lock = threading.Lock()
+
+    def _ensure_agent_pipe(self, offline_only: bool = False):
+        """Lazily start the separate-architecture NueAgentService on an authenticated Named Pipe."""
+        with self._agent_lock:
+            if self._agent_pipe_client is not None:
+                try:
+                    self._agent_pipe_client.request("set_offline", {"offline": bool(offline_only)})
+                    return self._agent_pipe_client
+                except Exception:
+                    self._agent_pipe_client = None
+            from nue_agent.ipc import NamedPipeClient
+            from nue_agent.service import NueAgentService
+
+            svc = NueAgentService(offline_only=bool(offline_only))
+            svc.start()
+            self._agent_service = svc
+            self._agent_pipe_client = NamedPipeClient(svc.pipe_name, svc.session_token, timeout_ms=190000)
+            return self._agent_pipe_client
+
+    @staticmethod
+    def _is_computer_use_request(text: str) -> bool:
+        """Detect natural multi-step or visual desktop/app manipulation requests (OBS, browsers, socials, files, clicking/typing)."""
+        low = (text or "").strip().lower()
+        if not low:
+            return False
+        # Explicit GUI / visual manipulation verbs
+        if re.search(
+            r"\b(?:click|right[\s-]?click|double[\s-]?click|triple[\s-]?click|hover|drag|drop|scroll|swipe|"
+            r"navigate|go\s+to|open\s+\w+\s+and|switch\s+scene|start\s+recording|stop\s+recording|start\s+streaming|"
+            r"stop\s+streaming|add\s+(?:a\s+)?(?:source|scene|filter)|mute\s+mic|unmute\s+mic|"
+            r"upload|download|post\s+(?:to|on)|reply\s+to|dm\s+|message\s+\w+\s+on|send\s+a\s+message|"
+            r"like\s+the|comment\s+on|follow\s+|unsubscribe|subscribe|bookmark|"
+            r"move\s+file|rename\s+file|delete\s+file|create\s+(?:a\s+)?(?:file|folder)|organize\s+(?:my\s+)?files|"
+            r"change\s+(?:the\s+)?setting|turn\s+(?:on|off)|enable\s+|disable\s+|toggle\s+|"
+            r"fill\s+(?:out|in)|sign\s+in|log\s+in|compose|type\s+.+\s+in(?:to)?|enter\s+.+\s+in(?:to)?|"
+            r"press\s+|hit\s+(?:enter|escape|tab|ctrl|alt)|close\s+(?:the\s+)?tab|new\s+tab|"
+            r"search\s+(?:on|in)\s+|play\s+.+\s+on\s+|find\s+.+\s+(?:on\s+my\s+screen|in\s+my\s+files))\b",
+            low,
+        ):
+            return True
+        # Named desktop apps / social platforms combined with an action verb
+        has_app_or_social = bool(
+            re.search(
+                r"\b(?:obs(?:\s+studio)?|discord|spotify|chrome|edge|firefox|browser|youtube|instagram|tiktok|"
+                r"whatsapp|twitter|x\.com|facebook|reddit|linkedin|gmail|outlook|slack|teams|zoom|"
+                r"photoshop|premiere|blender|vscode|vs\s+code|notepad|excel|word|powerpoint|explorer|settings|desktop|window|screen|tab)\b",
+                low,
+            )
+        )
+        has_action_verb = bool(
+            re.search(
+                r"\b(?:open|launch|start|stop|switch|focus|click|type|write|edit|set|change|configure|"
+                r"setup|set\s+up|add|remove|delete|create|make|move|drag|adjust|fix|close|minimize|maximize|"
+                r"check|find|search|go|visit|play|pause|record|stream|post|send|reply|share|save|export|install)\b",
+                low,
+            )
+        )
+        # Don't hijack pure informational questions like "what is OBS?" or "how does Discord work?"
+        is_pure_question = bool(re.match(r"^(?:what\s+is|who\s+is|why\s+is|why\s+does|how\s+does|explain|define|tell\s+me\s+about)\b", low))
+        return has_app_or_social and has_action_verb and not is_pure_question
 
     def start_background_services(self) -> None:
         """Start lightweight background reminder scheduler."""
@@ -783,10 +854,24 @@ class DesktopAgent:
         self.focus_timer.stop()
         self.reminders.stop()
         self.bridge.shutdown()
+        with self._agent_lock:
+            if self._agent_service is not None:
+                try:
+                    self._agent_service.stop()
+                except Exception:
+                    pass
+                self._agent_service = None
+                self._agent_pipe_client = None
 
     def stop(self) -> None:
         """Immediately halt any active desktop action and Kokoro TTS playback (<100 ms)."""
         self._cancel_event.set()
+        with self._agent_lock:
+            if self._agent_pipe_client is not None:
+                try:
+                    self._agent_pipe_client.request("cancel", {})
+                except Exception:
+                    pass
         if self.tts_engine is not None:
             try:
                 self.tts_engine.stop()
@@ -871,11 +956,17 @@ class DesktopAgent:
         chain = self.router.route_chain(clean)
         if len(chain) == 1:
             response = self._execute_routed_command(chain[0], settings, t0)
+            # If a fast-path UIA click_ui failed (e.g. Qt/OBS/Electron/canvas app with no UIA button),
+            # automatically escalate to the universal visual clicking agent!
+            if not response.ok and chain[0].intent in ("click_ui", "fill_ui"):
+                response = self._handle_agent_mode_goal(clean, settings, t0)
         elif len(chain) > 1:
             response = self._execute_command_chain(chain, settings, t0)
         else:
-            # ── 3. CONVERSATIONAL / TOOL-ENABLED ONLINE & OFFLINE LLM ──
-            if requires_tier3_confirmation(clean):
+            # ── 3. UNIVERSAL VISUAL COMPUTER-USE AGENT OR CONVERSATIONAL LLM ──
+            if self._is_computer_use_request(clean):
+                response = self._handle_agent_mode_goal(clean, settings, t0)
+            elif requires_tier3_confirmation(clean):
                 req = self.tier3_gate.create_request(
                     summary=f"Irreversible action requested: {clean}",
                     target_window=self.platform.inspect_active_window().title,
@@ -1664,58 +1755,76 @@ class DesktopAgent:
             self._notify_action(False, "")
 
     def _handle_agent_mode_goal(self, goal: str, settings: NueSettings, t0: float) -> AgentResponse:
-        """Agent Mode ('take care of this: ...'): plans safe desktop commands and executes step by step."""
-        self._notify_action(True, "Planning steps...")
+        """Real-time autonomous desktop computer-use agent execution over authenticated Named Pipe IPC."""
+        self._notify_capture(True)
+        self._notify_action(True, "Running computer-use agent...")
         try:
-            plan_res = self.bridge.chat_completion(
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "Break the user's desktop goal into 1 to 5 simple executable voice commands, one per line "
-                            "(e.g. 'open spotify', 'open gmail', 'add task review slides', 'start focus timer for 25 minutes'). "
-                            "Use ONLY safe non-destructive commands. Output ONLY the command lines, no numbering or bullets."
-                        ),
-                    },
-                    {"role": "user", "content": goal},
-                ],
-                offline_only=settings.offline_only,
-                tools=None,
-                temperature=0.1,
-                cancel_event=self._cancel_event,
+            client = self._ensure_agent_pipe(offline_only=settings.offline_only)
+            resp = client.request(
+                "run_task",
+                {"goal": goal, "include_screenshot": not settings.offline_only},
             )
-            lines = [
-                re.sub(r"^\s*(?:\d+[.)]|[-*])\s*", "", ln).strip()
-                for ln in str(plan_res.get("content") or "").splitlines()
-                if ln.strip()
-            ][:5]
-            if not lines:
-                return self._handle_llm_with_tools(goal, settings, t0)
+            payload = resp.payload
 
-            completed: list[str] = []
-            for idx, step in enumerate(lines):
-                if self._cancel_event.is_set():
-                    completed.append("Stopped by user")
+            # If SafetyGate requested human confirmation, surface through existing Tier3 dialog (supports multi-step confirmations)
+            for _confirm_round in range(5):
+                if payload.get("state") != "waiting_for_user" or not isinstance(payload.get("pending_confirmation"), dict):
                     break
-                if requires_tier3_confirmation(step):
-                    completed.append(f"Skipped unsafe step '{step}'")
-                    continue
-                self._notify_action(True, f"Step {idx+1}/{len(lines)}: {step[:30]}")
-                chain = self.router.route_chain(step)
-                if chain:
-                    r = self._execute_command_chain(chain, settings, t0)
-                    completed.append(r.reply_text.rstrip("."))
-                time.sleep(0.35)
-            summary = "Agent Mode completed: " + (". ".join(completed) if completed else "no runnable steps found") + "."
+                cfm = payload["pending_confirmation"]
+                cid = str(cfm.get("confirmation_id") or "")
+                approved = False
+                if self.tier3_prompt_callback is not None:
+                    self._notify_action(True, f"Confirm: {cfm.get('action')}")
+                    req = self.tier3_gate.create_request(
+                        summary=f"{cfm.get('action')} -> {cfm.get('target')}",
+                        target_window=str(cfm.get("target") or ""),
+                        text_preview=str(cfm.get("reason") or "Sensitive action requires confirmation"),
+                    )
+                    approved = bool(self.tier3_prompt_callback(req))
+                if cid:
+                    client.request("confirm", {"confirmation_id": cid, "approved": approved, "source": "human_ui"})
+                if approved and cid:
+                    resp = client.request(
+                        "run_task",
+                        {
+                            "goal": goal,
+                            "task_id": payload.get("task_id"),
+                            "resume": True,
+                            "approval_id": cid,
+                            "include_screenshot": not settings.offline_only,
+                        },
+                    )
+                    payload = resp.payload
+                else:
+                    break
+
+            # Forward any teach-mode overlay highlights into existing UI highlight callback
+            if self.on_highlight_rect is not None:
+                for ov in payload.get("overlays") or []:
+                    if ov.get("x") is not None and ov.get("y") is not None:
+                        r = int(ov.get("radius") or 26)
+                        self.on_highlight_rect(int(ov["x"]) - r, int(ov["y"]) - r, r * 2, r * 2, str(ov.get("label") or ""))
+
+            summary = str(payload.get("summary") or "Task finished.")
             return AgentResponse(
-                ok=True,
+                ok=bool(payload.get("ok")),
                 intent="agent_goal",
                 reply_text=summary,
                 command_executed=True,
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
-                source=plan_res.get("source", "agent"),
+                source=str(payload.get("backend") or "nue_agent"),
+                data=payload,
+            )
+        except Exception as exc:
+            return AgentResponse(
+                ok=False,
+                intent="agent_goal",
+                reply_text=f"Agent service error: {exc}",
+                command_executed=False,
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
             )
         finally:
+            self._notify_capture(False)
             self._notify_action(False, "")
 
     def _capture_screen_text(self) -> tuple[bool, str, str, bytes, bool, str]:

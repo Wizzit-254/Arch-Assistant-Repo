@@ -1,9 +1,9 @@
-﻿const { app, BrowserWindow, nativeImage, session, ipcMain, dialog } = require("electron");
+const { app, BrowserWindow, nativeImage, session, ipcMain, dialog, shell } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
 const crypto = require("crypto");
-const { spawn } = require("child_process");
+const { spawn, execFile } = require("child_process");
 
 const API_PORT = 9332;
 const API_HOST = "127.0.0.1";
@@ -251,6 +251,145 @@ function resolveAppRoot() {
   return candidates[0] || __dirname;
 }
 
+function resolveNueExe() {
+  const roots = [];
+  const seen = new Set();
+  const push = (p) => {
+    if (p && !seen.has(p)) {
+      seen.add(p);
+      roots.push(p);
+    }
+  };
+  try { push(resolveAppRoot()); } catch (e) {}
+  if (process.env.PORTABLE_EXECUTABLE_DIR) push(process.env.PORTABLE_EXECUTABLE_DIR);
+  if (process.execPath) {
+    const d = path.dirname(process.execPath);
+    push(d);
+    push(path.dirname(d));
+  }
+  if (process.resourcesPath) {
+    const d = path.dirname(process.resourcesPath);
+    push(d);
+    push(path.dirname(d));
+  }
+  push(__dirname);
+  push(path.dirname(__dirname));
+  for (const r of roots) {
+    try {
+      const p = path.join(r, "Nue", "Nue.exe");
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+    } catch (e) {}
+  }
+  return null;
+}
+
+const WIN_RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const NUE_RUN_VALUE = "Nue";
+const LEGACY_NUE_RUN_VALUE = "Nue App";
+
+function execReg(args) {
+  return new Promise((resolve) => {
+    execFile("reg.exe", args, { windowsHide: true }, (err, stdout, stderr) => {
+      resolve({ ok: !err, stdout: String(stdout || ""), stderr: String(stderr || "") });
+    });
+  });
+}
+
+async function queryWinRunValue(name) {
+  const res = await execReg(["query", WIN_RUN_KEY, "/v", name]);
+  if (!res.ok) return null;
+  for (const line of res.stdout.split(/\r?\n/)) {
+    const m = line.match(/REG_(?:EXPAND_)?SZ\s+(.+)$/i);
+    if (m && m[1]) return m[1].trim();
+  }
+  return null;
+}
+
+function extractRunExePath(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  const s = raw.trim();
+  if (s.startsWith('"')) {
+    const end = s.indexOf('"', 1);
+    return end > 1 ? s.slice(1, end) : s.slice(1);
+  }
+  return s.split(/\s+/)[0] || "";
+}
+
+function syncNueSettingsStartup(enabled) {
+  try {
+    const base = process.env.LOCALAPPDATA || path.join(app.getPath("home"), "AppData", "Local");
+    const cfgPath = path.join(base, "Nue App", "nue_settings.json");
+    if (!fs.existsSync(cfgPath)) return;
+    const raw = fs.readFileSync(cfgPath, "utf8");
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== "object") return;
+    if (data.start_with_windows === !!enabled) return;
+    data.start_with_windows = !!enabled;
+    const tmp = cfgPath + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
+    fs.renameSync(tmp, cfgPath);
+  } catch (e) {}
+}
+
+async function getNueStartupState() {
+  if (process.platform !== "win32") {
+    return { ok: true, enabled: false, supported: false, path: "" };
+  }
+  const nueExe = resolveNueExe() || "";
+  const val = await queryWinRunValue(NUE_RUN_VALUE);
+  if (val) {
+    const target = extractRunExePath(val);
+    if (target && fs.existsSync(target)) {
+      return { ok: true, enabled: true, supported: true, path: target };
+    }
+  }
+  const legacy = await queryWinRunValue(LEGACY_NUE_RUN_VALUE);
+  if (legacy) {
+    const target = extractRunExePath(legacy);
+    if (target && fs.existsSync(target)) {
+      return { ok: true, enabled: true, supported: true, path: target };
+    }
+  }
+  return { ok: true, enabled: false, supported: true, path: nueExe };
+}
+
+async function setNueStartupState(enabled) {
+  if (process.platform !== "win32") {
+    return { ok: false, enabled: false, supported: false, error: "Startup option is only supported on Windows." };
+  }
+  const want = !!enabled;
+  const nueExe = resolveNueExe();
+  if (want) {
+    if (!nueExe) {
+      return { ok: false, enabled: false, supported: true, error: "Nue.exe could not be found." };
+    }
+    const addRes = await execReg([
+      "add",
+      WIN_RUN_KEY,
+      "/v",
+      NUE_RUN_VALUE,
+      "/t",
+      "REG_SZ",
+      "/d",
+      `"${nueExe}"`,
+      "/f",
+    ]);
+    if (!addRes.ok) {
+      return { ok: false, enabled: false, supported: true, error: "Failed to register Nue on Windows startup." };
+    }
+    // Remove stale legacy entry (e.g. old Nue Core App.exe) if present.
+    await execReg(["delete", WIN_RUN_KEY, "/v", LEGACY_NUE_RUN_VALUE, "/f"]);
+    syncNueSettingsStartup(true);
+    const state = await getNueStartupState();
+    return { ok: state.enabled, enabled: state.enabled, supported: true, path: nueExe };
+  } else {
+    await execReg(["delete", WIN_RUN_KEY, "/v", NUE_RUN_VALUE, "/f"]);
+    await execReg(["delete", WIN_RUN_KEY, "/v", LEGACY_NUE_RUN_VALUE, "/f"]);
+    syncNueSettingsStartup(false);
+    return { ok: true, enabled: false, supported: true, path: nueExe || "" };
+  }
+}
+
 function startBackend() {
   try {
     const backendRoot = resolveAppRoot();
@@ -314,7 +453,7 @@ function createWindow() {
     minHeight: 600,
     title: "Arch",
     icon,
-    backgroundColor: "#0f0f11",
+    backgroundColor: "#262624",
     autoHideMenuBar: true,
     show: false,
     skipTaskbar: false,
@@ -336,7 +475,7 @@ function createWindow() {
     },
   });
   global._mainWindow = win;
-  // Keep Fable intro clip playing smoothly even when partially covered.
+  // Keep rendering smooth even when partially covered.
   try {
     win.webContents.setBackgroundThrottling(false);
   } catch (e) {}
@@ -380,18 +519,6 @@ function createWindow() {
   );
 
   const appRoot = path.dirname(process.execPath);
-  let forceIntro = false;
-  try {
-    const seenFile = path.join(app.getPath("userData"), "arch.intro.seen");
-    const seenFileApp = path.join(resolveAppRoot(), "arch.intro.seen");
-    forceIntro =
-      fs.existsSync(path.join(appRoot, "ALWAYS_SHOW_INTRO")) ||
-      fs.existsSync(path.join(resolveAppRoot(), "ALWAYS_SHOW_INTRO"));
-    if (!forceIntro && !fs.existsSync(seenFile) && !fs.existsSync(seenFileApp)) {
-      forceIntro = true;
-    }
-  } catch (e) {}
-
   const asarPath = path.join(process.resourcesPath || appRoot, "app.asar", "index.html");
   const loosePath = path.join(__dirname, "index.html");
   const indexFile = fs.existsSync(asarPath)
@@ -399,11 +526,10 @@ function createWindow() {
     : fs.existsSync(loosePath)
     ? loosePath
     : asarPath;
-  const introVideo = resolveAssetPath("Fable-5.1.mp4");
   // Security: API token is delivered only via preload IPC (arch-get-token), never in the URL query string.
   win
     .loadFile(indexFile, {
-      query: { appRoot, video: introVideo || "", intro: forceIntro ? "1" : "0" },
+      query: { appRoot },
     })
     .catch((err) => {
       console.error("Failed to load index.html:", err.message);
@@ -502,8 +628,16 @@ app.whenReady().then(() => {
   });
 
   // IPC: URL opens are disabled by design — links stay inside the app as plain text.
-  ipcMain.handle("open-url", async () => {
-    return { ok: false, error: "External links are disabled in this app" };
+  ipcMain.handle("open-url", async (event, url) => {
+    const mw = global._mainWindow;
+    if (!mw || mw.isDestroyed() || event.sender !== mw.webContents) return { ok: false };
+    try {
+      const u = new URL(String(url).trim());
+      if (u.protocol === "http:") u.protocol = "https:";
+      if (u.protocol !== "https:" || u.username || u.password) return { ok: false };
+      await shell.openExternal(u.toString());
+      return { ok: true };
+    } catch (e) { return { ok: false }; }
   });
 
   // IPC: Pick a workspace folder for Nue Cowork (strictly restricted to main window).
@@ -540,6 +674,23 @@ app.whenReady().then(() => {
     } catch (e) {
       return { ok: false, path: "" };
     }
+  });
+
+  // IPC: Get/set Windows startup registration for Nue (strictly restricted to main window).
+  ipcMain.handle("get-nue-startup", async (event) => {
+    const mw = global._mainWindow;
+    if (!mw || mw.isDestroyed() || event.sender !== mw.webContents) {
+      return { ok: false, enabled: false, supported: false };
+    }
+    return await getNueStartupState();
+  });
+
+  ipcMain.handle("set-nue-startup", async (event, enabled) => {
+    const mw = global._mainWindow;
+    if (!mw || mw.isDestroyed() || event.sender !== mw.webContents) {
+      return { ok: false, enabled: false, supported: false };
+    }
+    return await setNueStartupState(!!enabled);
   });
 
   // IPC: Mark intro as seen in userData for first-run tracking.

@@ -105,7 +105,7 @@ pub struct KEYBDINPUT {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct INPUTUNION {
+pub union INPUTUNION {
     pub mi: MOUSEINPUT,
     pub ki: KEYBDINPUT,
 }
@@ -116,6 +116,9 @@ pub struct INPUT {
     pub r#type: DWORD,
     pub u: INPUTUNION,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<INPUT>() == 40);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]

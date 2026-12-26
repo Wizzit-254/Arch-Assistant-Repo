@@ -78,7 +78,7 @@ pub fn move_mouse(x: i32, y: i32) -> Value {
 }
 
 /// Build one mouse input and push it into the input queue.
-fn send_mouse(flags: DWORD, data: DWORD) {
+fn send_mouse(flags: DWORD, data: DWORD) -> bool {
     let input = INPUT {
         r#type: INPUT_MOUSE,
         u: INPUTUNION {
@@ -90,20 +90,16 @@ fn send_mouse(flags: DWORD, data: DWORD) {
                 time: 0,
                 dwExtraInfo: 0,
             },
-            ki: KEYBDINPUT::default(),
         },
     };
-    unsafe {
-        SendInput(1, &input as *const INPUT, std::mem::size_of::<INPUT>() as i32);
-    }
+    unsafe { SendInput(1, &input as *const INPUT, std::mem::size_of::<INPUT>() as i32) == 1 }
 }
 
 /// Build one keyboard input and push it into the input queue.
-fn send_key(vk: WORD, scan: WORD, flags: DWORD) {
+fn send_key(vk: WORD, scan: WORD, flags: DWORD) -> bool {
     let input = INPUT {
         r#type: INPUT_KEYBOARD,
         u: INPUTUNION {
-            mi: MOUSEINPUT::default(),
             ki: KEYBDINPUT {
                 wVk: vk,
                 wScan: scan,
@@ -113,9 +109,7 @@ fn send_key(vk: WORD, scan: WORD, flags: DWORD) {
             },
         },
     };
-    unsafe {
-        SendInput(1, &input as *const INPUT, std::mem::size_of::<INPUT>() as i32);
-    }
+    unsafe { SendInput(1, &input as *const INPUT, std::mem::size_of::<INPUT>() as i32) == 1 }
 }
 
 /// Tap a raw virtual key code `times` times (useful for media/volume keys).
@@ -291,15 +285,18 @@ pub fn click(x: Option<i32>, y: Option<i32>, button: &str, times: i32) -> Value 
         _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
     };
     let count = times.max(1);
+    let mut sent_ok = true;
     for _ in 0..count {
-        send_mouse(down, 0);
-        send_mouse(up, 0);
+        let d_ok = send_mouse(down, 0);
+        std::thread::sleep(Duration::from_millis(18));
+        let u_ok = send_mouse(up, 0);
+        sent_ok = sent_ok && d_ok && u_ok;
         if count > 1 {
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(55));
         }
     }
     json!({
-        "ok": true,
+        "ok": sent_ok,
         "x": x.filter(|v| *v >= 0),
         "y": y.filter(|v| *v >= 0),
         "button": button,

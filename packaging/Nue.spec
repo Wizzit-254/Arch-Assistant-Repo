@@ -11,14 +11,24 @@ hiddenimports = [
     'win32con',
     'win32api',
     'win32clipboard',
+    'win32cred',
+    'win32pipe',
+    'win32file',
+    'pywintypes',
+    'winerror',
+    'comtypes',
+    'httpx',
+    'websocket',
     'nue_app.hotkeys',
     'nue_app.productivity',
     'nue_app.media_smtc',
     'nue_app.mcp_server',
     'nue_app.stt_parakeet',
+    'nue_app.stt_moonshine',
     'onnx_asr',
 ]
 hiddenimports += collect_submodules('nue_app')
+hiddenimports += collect_submodules('nue_agent')
 for pkg in (
     'onnx_asr',
     'kokoro_onnx',
@@ -89,7 +99,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['../Nue/assets/brand/Nue.ico'],
 )
 coll = COLLECT(
     exe,

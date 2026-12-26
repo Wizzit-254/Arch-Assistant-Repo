@@ -1,4 +1,4 @@
-//! Claude Cowork engine for Nue/Arch — works 100% offline AND online.
+//! Autonomous desktop & workspace engine for Nue/Arch — works 100% offline AND online.
 //!
 //! Two-tier execution:
 //!   * Tier 1 (`try_fast_dispatch`): deterministic, zero-LLM router (<50 ms) for
@@ -2267,25 +2267,160 @@ fn save_store(st: &CoworkStore) {
     }
 }
 
-fn parse_duration_secs(spec: &str) -> Option<u64> {
+fn word_to_num(tok: &str) -> Option<u64> {
+    match tok {
+        "a" | "an" | "one" => Some(1),
+        "two" => Some(2),
+        "three" => Some(3),
+        "four" => Some(4),
+        "five" => Some(5),
+        "six" => Some(6),
+        "seven" => Some(7),
+        "eight" => Some(8),
+        "nine" => Some(9),
+        "ten" => Some(10),
+        "fifteen" => Some(15),
+        "twenty" => Some(20),
+        "thirty" => Some(30),
+        "forty" => Some(40),
+        "forty-five" => Some(45),
+        "sixty" => Some(60),
+        _ => tok.parse::<u64>().ok(),
+    }
+}
+
+fn parse_clock_time_secs(spec: &str) -> Option<u64> {
     let low = spec.trim().to_ascii_lowercase();
-    let tokens: Vec<&str> = low.split_whitespace().collect();
-    for i in 0..tokens.len() {
-        let tok = tokens[i];
-        if let Ok(n) = tok.parse::<u64>() {
-            let unit = tokens.get(i + 1).copied().unwrap_or("");
-            if unit.starts_with("sec") || unit == "s" {
-                return Some(n.max(1));
-            } else if unit.starts_with("min") || unit == "m" {
-                return Some(n.saturating_mul(60).max(1));
-            } else if unit.starts_with("hour") || unit.starts_with("hr") || unit == "h" {
-                return Some(n.saturating_mul(3600).max(1));
-            } else if unit.starts_with("day") || unit == "d" {
-                return Some(n.saturating_mul(86400).max(1));
+    let cleaned = low.trim_start_matches("at ").trim();
+    let tokens: Vec<&str> = cleaned.split_whitespace().collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let first = tokens[0].trim_end_matches([',', '.', '!']);
+    let mut am_pm: Option<&str> = None;
+    let time_part = if let Some(s) = first.strip_suffix("am") {
+        am_pm = Some("am");
+        s
+    } else if let Some(s) = first.strip_suffix("pm") {
+        am_pm = Some("pm");
+        s
+    } else {
+        if let Some(next) = tokens.get(1) {
+            let n = next.trim_end_matches([',', '.', '!']);
+            if n == "am" || n == "a.m." {
+                am_pm = Some("am");
+            } else if n == "pm" || n == "p.m." {
+                am_pm = Some("pm");
             }
         }
+        first
+    };
+    let (mut hour, min): (u32, u32) = if let Some((h, m)) = time_part.split_once(':') {
+        (h.parse().ok()?, m.parse().ok()?)
+    } else if am_pm.is_some() {
+        (time_part.parse().ok()?, 0)
+    } else {
+        return None;
+    };
+    if min >= 60 || hour > 23 {
+        return None;
     }
-    None
+    if let Some(ap) = am_pm {
+        if hour == 0 || hour > 12 {
+            return None;
+        }
+        if ap == "pm" && hour < 12 {
+            hour += 12;
+        } else if ap == "am" && hour == 12 {
+            hour = 0;
+        }
+    }
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    let now_secs = now.hour() * 3600 + now.minute() * 60 + now.second();
+    let target_secs = hour * 3600 + min * 60;
+    let delta = if target_secs > now_secs {
+        target_secs - now_secs
+    } else {
+        (24 * 3600 - now_secs) + target_secs
+    };
+    Some((delta as u64).max(1))
+}
+
+fn parse_duration_secs(spec: &str) -> Option<u64> {
+    let low = spec.trim().to_ascii_lowercase();
+    if low.contains("half an hour") || low.contains("half hour") {
+        return Some(1800);
+    }
+    if low.contains("quarter of an hour") {
+        return Some(900);
+    }
+    let tokens: Vec<&str> = low.split_whitespace().collect();
+    let mut total = 0u64;
+    let mut matched = false;
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let tok = tokens[i].trim_matches([',', '.', '!', '(', ')']);
+        if tok.len() >= 2 && tok.as_bytes()[0].is_ascii_digit() {
+            let split_at = tok.find(|c: char| !c.is_ascii_digit()).unwrap_or(tok.len());
+            if split_at > 0 && split_at < tok.len() {
+                if let Ok(n) = tok[..split_at].parse::<u64>() {
+                    let u = &tok[split_at..];
+                    let mult = if u == "s" || u.starts_with("sec") {
+                        Some(1u64)
+                    } else if u == "m" || u.starts_with("min") {
+                        Some(60u64)
+                    } else if u == "h" || u.starts_with("hr") || u.starts_with("hour") {
+                        Some(3600u64)
+                    } else if u == "d" || u.starts_with("day") {
+                        Some(86400u64)
+                    } else {
+                        None
+                    };
+                    if let Some(m) = mult {
+                        total = total.saturating_add(n.saturating_mul(m));
+                        matched = true;
+                        i += 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(n) = word_to_num(tok) {
+            let unit = tokens
+                .get(i + 1)
+                .copied()
+                .unwrap_or("")
+                .trim_matches([',', '.', '!', '(', ')']);
+            if unit.starts_with("sec") || unit == "s" {
+                total = total.saturating_add(n);
+                matched = true;
+                i += 2;
+                continue;
+            } else if unit.starts_with("min") || unit == "m" {
+                total = total.saturating_add(n.saturating_mul(60));
+                matched = true;
+                i += 2;
+                continue;
+            } else if unit.starts_with("hour") || unit.starts_with("hr") || unit == "h" {
+                total = total.saturating_add(n.saturating_mul(3600));
+                matched = true;
+                i += 2;
+                continue;
+            } else if unit.starts_with("day") || unit == "d" {
+                total = total.saturating_add(n.saturating_mul(86400));
+                matched = true;
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if matched {
+        Some(total.max(1))
+    } else {
+        parse_clock_time_secs(&low)
+    }
 }
 
 pub fn due_reminders_json() -> Value {
@@ -2294,6 +2429,386 @@ pub fn due_reminders_json() -> Value {
     let now = now_unix();
     let due: Vec<&ReminderItem> = st.reminders.iter().filter(|r| r.due_unix <= now).collect();
     json!({"ok": true, "due": due, "total": st.reminders.len()})
+}
+
+/// Atomically pop and return any reminders/timers whose due time has arrived so
+/// the background watcher announces each one exactly once.
+pub fn pop_due_reminders() -> Vec<String> {
+    let _g = STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut st = load_store();
+    if st.reminders.is_empty() {
+        return Vec::new();
+    }
+    let now = now_unix();
+    let mut fired = Vec::new();
+    st.reminders.retain(|r| {
+        if r.due_unix <= now {
+            fired.push(r.text.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if !fired.is_empty() {
+        save_store(&st);
+    }
+    fired
+}
+
+fn urlencode_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 16);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            other => out.push_str(&format!("%{:02X}", other)),
+        }
+    }
+    out
+}
+
+/// Look up the first YouTube video ID for a song query in <400ms so "play <song>"
+/// opens the exact track and starts playing immediately instead of stopping on search results.
+fn lookup_youtube_first_video_id(query: &str) -> Option<String> {
+    if crate::net::is_offline_only(false) {
+        return None;
+    }
+    let q = format!("{query} official audio");
+    let url = format!("https://www.youtube.com/results?search_query={}", urlencode_query(&q));
+    let resp = crate::net::client()
+        .get(&url)
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .timeout(Duration::from_secs(3))
+        .send()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let html = resp.text().ok()?;
+    let needle = "\"videoId\":\"";
+    let mut rest = html.as_str();
+    while let Some(pos) = rest.find(needle) {
+        let after = &rest[pos + needle.len()..];
+        if after.len() >= 11 {
+            let cand = &after[..11];
+            if cand.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                return Some(cand.to_string());
+            }
+        }
+        rest = after;
+    }
+    None
+}
+
+fn find_local_audio_file(query: &str) -> Option<PathBuf> {
+    let user = env::var("USERPROFILE").ok()?;
+    let needle = query.trim().to_ascii_lowercase();
+    let words: Vec<&str> = needle.split_whitespace().filter(|w| w.len() >= 2).collect();
+    if words.is_empty() {
+        return None;
+    }
+    let roots = [PathBuf::from(&user).join("Music"), PathBuf::from(&user).join("Downloads")];
+    let exts = ["mp3", "m4a", "flac", "wav", "ogg", "aac", "wma", "opus"];
+    for root in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack = vec![(root, 0usize)];
+        let mut visited = 0usize;
+        while let Some((dir, depth)) = stack.pop() {
+            if depth > 3 || visited > 2000 {
+                continue;
+            }
+            let Ok(rd) = fs::read_dir(&dir) else { continue };
+            for entry in rd.flatten() {
+                visited += 1;
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push((p, depth + 1));
+                    continue;
+                }
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                if !exts.contains(&ext.as_str()) {
+                    continue;
+                }
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                if words.iter().all(|w| stem.contains(w)) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Play a specific song on Spotify, YouTube Music, YouTube (auto-resolving the exact
+/// video ID so playback starts immediately), or local `%USERPROFILE%\Music` when offline.
+pub fn tool_play_song(query: &str, platform: &str) -> Value {
+    let clean_q = query.trim();
+    if clean_q.is_empty() {
+        return json!({"ok": false, "message": "Tell me which song or artist you would like me to play."});
+    }
+    let plat = platform.trim().to_ascii_lowercase();
+
+    // 1. Native Spotify Web API if configured & connected
+    if (plat == "spotify" || plat.is_empty()) && spotify::config().ready() && spotify::access_token().is_ok() {
+        let r = spotify::dispatch("play", &json!({"query": clean_q}));
+        if r.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+            return json!({
+                "ok": true,
+                "platform": "spotify",
+                "message": format!("All set — now playing {clean_q} on Spotify.")
+            });
+        }
+    }
+
+    // 2. Explicit Spotify URI fallback (opens Spotify desktop app directly, zero CMD window)
+    if plat == "spotify" {
+        let uri = format!("spotify:search:{}", urlencode_query(clean_q));
+        if browser::open_url_in_default_browser(&uri) {
+            return json!({
+                "ok": true,
+                "platform": "spotify",
+                "message": format!("All set — Spotify is open to {clean_q}.")
+            });
+        }
+        let web = format!("https://open.spotify.com/search/{}", urlencode_query(clean_q));
+        if browser::open_url_in_default_browser(&web) {
+            return json!({
+                "ok": true,
+                "platform": "spotify_web",
+                "message": format!("All set — Spotify web is open for {clean_q}.")
+            });
+        }
+    }
+
+    // 3. Offline local music playback if offline-only or no internet
+    let offline = crate::net::is_offline_only(false) || !crate::online_reachable();
+    if offline {
+        if let Some(track) = find_local_audio_file(clean_q) {
+            if browser::open_local_file_silently(&track) {
+                let name = track.file_stem().and_then(|s| s.to_str()).unwrap_or(clean_q);
+                return json!({
+                    "ok": true,
+                    "platform": "local",
+                    "path": track.to_string_lossy(),
+                    "message": format!("All set — now playing {name} from your local music library.")
+                });
+            }
+        }
+        return json!({
+            "ok": false,
+            "message": format!("You are offline and I couldn't find {clean_q} in your Music or Downloads folder.")
+        });
+    }
+
+    // 4. Online direct playback on YouTube Music or YouTube (resolves exact video ID!)
+    let yt_music = plat.contains("music") || plat == "spotless";
+    if let Some(vid) = lookup_youtube_first_video_id(clean_q) {
+        let url = if yt_music {
+            format!("https://music.youtube.com/watch?v={vid}")
+        } else {
+            format!("https://www.youtube.com/watch?v={vid}")
+        };
+        if browser::open_url_in_default_browser(&url) {
+            let service = if yt_music { "YouTube Music" } else { "YouTube" };
+            return json!({
+                "ok": true,
+                "platform": service,
+                "url": url,
+                "message": format!("All set — now playing {clean_q} on {service}.")
+            });
+        }
+    }
+
+    // 5. Reliable browser search fallback if direct videoId resolution timed out
+    let fallback_url = if yt_music {
+        format!("https://music.youtube.com/search?q={}", urlencode_query(clean_q))
+    } else {
+        format!("https://www.youtube.com/results?search_query={}", urlencode_query(clean_q))
+    };
+    if browser::open_url_in_default_browser(&fallback_url) {
+        let service = if yt_music { "YouTube Music" } else { "YouTube" };
+        return json!({
+            "ok": true,
+            "platform": service,
+            "url": fallback_url,
+            "message": format!("All set — {service} is open with {clean_q}.")
+        });
+    }
+    json!({"ok": false, "message": format!("I couldn't open playback for {clean_q}.")})
+}
+
+fn format_human_duration(secs: u64) -> String {
+    if secs < 60 {
+        if secs == 1 { "1 second".into() } else { format!("{secs} seconds") }
+    } else if secs < 3600 {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        if rem == 0 {
+            if mins == 1 { "1 minute".into() } else { format!("{mins} minutes") }
+        } else {
+            format!("{mins} minutes and {rem} seconds")
+        }
+    } else {
+        let hrs = secs / 3600;
+        let mins = (secs % 3600) / 60;
+        if mins == 0 {
+            if hrs == 1 { "1 hour".into() } else { format!("{hrs} hours") }
+        } else {
+            format!("{hrs} hours and {mins} minutes")
+        }
+    }
+}
+
+fn parse_reminder_or_timer_intent(raw: &str, t: &str) -> Option<ParsedAction> {
+    if matches!(
+        t,
+        "clear reminders" | "clear all reminders" | "cancel all reminders" | "delete all reminders"
+    ) {
+        return Some(ParsedAction::Tool {
+            name: "clear_reminders".into(),
+            args: json!({}),
+        });
+    }
+
+    for prefix in [
+        "set a timer for ", "set timer for ", "start a timer for ", "start timer for ",
+        "set timer ", "start timer ", "set a ", "start a ",
+    ] {
+        if let Some(after) = t.strip_prefix(prefix) {
+            let is_timer = prefix.contains("timer") || after.contains(" timer");
+            if is_timer {
+                if let Some(secs) = parse_duration_secs(after) {
+                    let clean_label = format!("Timer ({})", format_human_duration(secs));
+                    return Some(ParsedAction::Tool {
+                        name: "add_reminder".into(),
+                        args: json!({"text": clean_label, "in_seconds": secs}),
+                    });
+                }
+            }
+        }
+    }
+
+    for prefix in [
+        "remind me in ", "remind me for ", "set a reminder in ", "set reminder in ",
+        "set a reminder for ", "set reminder for ", "add a reminder in ", "add reminder in ",
+        "add a reminder for ", "add reminder for ",
+    ] {
+        if let Some(after) = t.strip_prefix(prefix) {
+            if let Some(secs) = parse_duration_secs(after) {
+                let label = after
+                    .split_once(" to ")
+                    .or_else(|| after.split_once(" about "))
+                    .or_else(|| after.split_once(" that "))
+                    .map(|(_, l)| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or("Reminder");
+                return Some(ParsedAction::Tool {
+                    name: "add_reminder".into(),
+                    args: json!({"text": label, "in_seconds": secs}),
+                });
+            }
+        }
+    }
+
+    for prefix in [
+        "remind me at ", "set a reminder at ", "set reminder at ",
+        "add a reminder at ", "add reminder at ",
+    ] {
+        if let Some(after) = t.strip_prefix(prefix) {
+            if let Some(secs) = parse_clock_time_secs(after) {
+                let label = after
+                    .split_once(" to ")
+                    .or_else(|| after.split_once(" about "))
+                    .map(|(_, l)| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or("Reminder");
+                return Some(ParsedAction::Tool {
+                    name: "add_reminder".into(),
+                    args: json!({"text": label, "in_seconds": secs}),
+                });
+            }
+        }
+    }
+
+    for prefix in [
+        "remind me to ", "set a reminder to ", "set reminder to ",
+        "add a reminder to ", "add reminder to ",
+    ] {
+        if let Some(after) = t.strip_prefix(prefix) {
+            if let Some(at) = after.rfind(" in ") {
+                let label = after[..at].trim();
+                let dur = after[at + 4..].trim();
+                if let Some(secs) = parse_duration_secs(dur) {
+                    return Some(ParsedAction::Tool {
+                        name: "add_reminder".into(),
+                        args: json!({"text": if label.is_empty() { "Reminder" } else { label }, "in_seconds": secs}),
+                    });
+                }
+            }
+            if let Some(at) = after.rfind(" at ") {
+                let label = after[..at].trim();
+                let when = after[at + 4..].trim();
+                if let Some(secs) = parse_clock_time_secs(when) {
+                    return Some(ParsedAction::Tool {
+                        name: "add_reminder".into(),
+                        args: json!({"text": if label.is_empty() { "Reminder" } else { label }, "in_seconds": secs}),
+                    });
+                }
+            }
+        }
+    }
+
+    let _ = raw;
+    None
+}
+
+fn parse_play_song_intent(raw: &str, t: &str) -> Option<ParsedAction> {
+    let lead = [
+        "play the song ", "play song ", "play track ", "play music ",
+        "put on the song ", "put on ", "play ",
+    ]
+    .iter()
+    .find(|p| t.starts_with(**p))?;
+
+    let mut body = t[lead.len()..].trim();
+    if body.is_empty() {
+        return None;
+    }
+    if matches!(
+        body,
+        "pause" | "music" | "audio" | "media" | "something" | "a game" | "chess" | "minecraft" | "roblox" | "fortnite" | "valorant"
+    ) {
+        return None;
+    }
+    let mut platform = "";
+    for (suffix, plat) in [
+        (" on youtube music", "youtube music"),
+        (" on yt music", "youtube music"),
+        (" on youtube", "youtube"),
+        (" on yt", "youtube"),
+        (" on spotify", "spotify"),
+        (" on spotless", "spotless"),
+        (" in spotify", "spotify"),
+        (" in youtube", "youtube"),
+    ] {
+        if let Some(stripped) = body.strip_suffix(suffix) {
+            body = stripped.trim();
+            platform = plat;
+            break;
+        }
+    }
+    let clean = body.trim_matches(['"', '\'', '.', '!', '?']).trim();
+    if clean.len() < 2 {
+        return None;
+    }
+    let _ = raw;
+    Some(ParsedAction::Tool {
+        name: "play_song".into(),
+        args: json!({"query": clean, "platform": platform}),
+    })
 }
 
 // ── Custom Voice Commands / Routines (Config.json + instant live cache) ────
@@ -2659,7 +3174,21 @@ fn execute_tool_inner(tool: &str, args: &Value, workspace: &Path, allow_risky: b
         "list_dir" | "ls" | "list_files" => {
             let p = path_arg("path");
             let max = args.get("max_entries").and_then(|v| v.as_u64()).unwrap_or(300) as usize;
-            tool_list_dir(&p, max)
+            let folders_only = args.get("folders_only").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mut res = tool_list_dir(&p, max);
+            if folders_only && res["ok"].as_bool() == Some(true) {
+                if let Some(entries) = res.get("entries").and_then(|v| v.as_array()) {
+                    let dirs: Vec<Value> = entries
+                        .iter()
+                        .filter(|e| e["type"].as_str() == Some("dir"))
+                        .cloned()
+                        .collect();
+                    res["count"] = json!(dirs.len());
+                    res["entries"] = Value::Array(dirs);
+                    res["folders_only"] = json!(true);
+                }
+            }
+            res
         }
         "read_file" => {
             let p = path_arg("path");
@@ -2947,12 +3476,8 @@ fn execute_tool_inner(tool: &str, args: &Value, workspace: &Path, allow_risky: b
             let msg = if st.notes.is_empty() {
                 "You have no notes saved.".into()
             } else {
-                st.notes
-                    .iter()
-                    .enumerate()
-                    .map(|(i, n)| format!("{}. {} (`{}`)", i + 1, n.text, n.id))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+                let items: Vec<String> = st.notes.iter().enumerate().map(|(i, n)| format!("{}. {}", i + 1, n.text)).collect();
+                format!("Here are your notes: {}", items.join(" "))
             };
             json!({"ok": true, "notes": st.notes, "message": msg})
         }
@@ -2997,12 +3522,19 @@ fn execute_tool_inner(tool: &str, args: &Value, workspace: &Path, allow_risky: b
             let msg = if st.tasks.is_empty() {
                 "Your task list is empty.".into()
             } else {
-                st.tasks
+                let items: Vec<String> = st
+                    .tasks
                     .iter()
                     .enumerate()
-                    .map(|(i, t)| format!("{}. [{}] {} (`{}`)", i + 1, if t.done { "x" } else { " " }, t.text, t.id))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+                    .map(|(i, t)| {
+                        if t.done {
+                            format!("{}. {} (done)", i + 1, t.text)
+                        } else {
+                            format!("{}. {}", i + 1, t.text)
+                        }
+                    })
+                    .collect();
+                format!("Here are your tasks: {}", items.join(" "))
             };
             json!({"ok": true, "tasks": st.tasks, "message": msg})
         }
@@ -3052,9 +3584,14 @@ fn execute_tool_inner(tool: &str, args: &Value, workspace: &Path, allow_risky: b
                 .or_else(|| args.get("when").and_then(|v| v.as_str()).and_then(parse_duration_secs))
                 .unwrap_or(600);
             let due_unix = now_unix().saturating_add(secs);
-            let due_iso = chrono::DateTime::<chrono::Utc>::from_timestamp(due_unix as i64, 0)
-                .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
+            let due_dt = chrono::DateTime::<chrono::Utc>::from_timestamp(due_unix as i64, 0)
+                .map(|dt| dt.with_timezone(&chrono::Local));
+            let due_iso = due_dt
+                .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
                 .unwrap_or_else(optimize::chrono_now);
+            let due_spoken = due_dt
+                .map(|dt| dt.format("%I:%M %p").to_string().trim_start_matches('0').to_string())
+                .unwrap_or_else(|| due_iso.clone());
             let label = if text.is_empty() { "Timer".to_string() } else { text };
             let _g = STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
             let mut st = load_store();
@@ -3068,21 +3605,56 @@ fn execute_tool_inner(tool: &str, args: &Value, workspace: &Path, allow_risky: b
             let id = item.id.clone();
             st.reminders.push(item);
             save_store(&st);
-            json!({"ok": true, "id": id, "due_iso": due_iso, "message": format!("Reminder set for {due_iso}: \"{label}\".")})
+            let dur_str = format_human_duration(secs);
+            let msg = if label.to_ascii_lowercase().starts_with("timer") {
+                format!("All set — your timer for {dur_str} is running, and I will let you know at {due_spoken}.")
+            } else {
+                format!("All set — I have set a reminder in {dur_str}, at {due_spoken}, to {label}.")
+            };
+            json!({"ok": true, "id": id, "due_iso": due_iso, "in_seconds": secs, "message": msg})
         }
         "list_reminders" => {
             let _g = STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
             let st = load_store();
             let msg = if st.reminders.is_empty() {
-                "You have no active reminders.".into()
+                "You have no active reminders right now.".into()
             } else {
-                st.reminders
+                let items: Vec<String> = st
+                    .reminders
                     .iter()
-                    .map(|r| format!("- {} — {} (`{}`)", r.due_iso, r.text, r.id))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+                    .enumerate()
+                    .map(|(i, r)| format!("{}. {} at {}", i + 1, r.text, r.due_iso))
+                    .collect();
+                format!("Here are your active reminders: {}", items.join("; "))
             };
             json!({"ok": true, "reminders": st.reminders, "message": msg})
+        }
+        "clear_reminders" => {
+            let _g = STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let mut st = load_store();
+            let n = st.reminders.len();
+            st.reminders.clear();
+            save_store(&st);
+            json!({"ok": true, "cleared": n, "message": format!("All set — cleared {n} reminder(s).")})
+        }
+        "current_time" => {
+            let now = chrono::Local::now();
+            let time_s = now.format("%I:%M %p").to_string().trim_start_matches('0').to_string();
+            let date_s = now.format("%A, %B %e, %Y").to_string().replace("  ", " ");
+            let mode = str_arg("mode");
+            let msg = if mode == "date" {
+                format!("Today is {date_s}.")
+            } else if mode == "both" {
+                format!("It is {time_s} on {date_s}.")
+            } else {
+                format!("It is {time_s}.")
+            };
+            json!({"ok": true, "time": time_s, "date": date_s, "message": msg})
+        }
+        "play_song" => {
+            let query = str_arg("query");
+            let platform = str_arg("platform");
+            tool_play_song(&query, &platform)
         }
         "due_reminders" => due_reminders_json(),
         "delete_reminder" => {
@@ -3330,18 +3902,45 @@ fn parse_single_action(raw: &str) -> Option<ParsedAction> {
         return Some(ParsedAction::Tool { name: "screenshot".into(), args: json!({"max_width": 1280}) });
     }
 
-    // ── System info & quick maintenance ─────────────────────────────────
-    if matches!(t, "system specs" | "system stats" | "pc specs" | "check system specs" | "show system specs" | "my specs") {
+    // ── System info, PC health audit & quick maintenance (100% offline) ─
+    if matches!(
+        t,
+        "system specs" | "system stats" | "pc specs" | "check system specs" | "show system specs"
+            | "my specs" | "check my system stats" | "check system stats" | "pc stats"
+            | "check my pc stats" | "check my ram" | "how much ram do i have" | "ram usage"
+            | "memory usage" | "check my cpu" | "cpu usage" | "check disk space"
+            | "how much disk space do i have" | "how much storage do i have" | "check my storage"
+            | "system info" | "computer specs" | "laptop specs"
+    ) {
         return Some(ParsedAction::Tool { name: "system_stats".into(), args: json!({}) });
     }
-    if matches!(t, "battery" | "check battery" | "battery level" | "battery status" | "what is my battery" | "what's my battery" | "whats my battery") {
+    if matches!(
+        t,
+        "battery" | "check battery" | "check my battery" | "battery level" | "battery status"
+            | "battery percentage" | "what is my battery" | "what's my battery"
+            | "whats my battery" | "how much battery do i have" | "how much battery is left"
+    ) {
         return Some(ParsedAction::Tool { name: "battery".into(), args: json!({}) });
     }
-    if matches!(t, "list running apps" | "running apps" | "what apps are running" | "show running apps" | "list open windows" | "list windows") {
+    if matches!(
+        t,
+        "list running apps" | "running apps" | "what apps are running" | "show running apps"
+            | "what's using my ram" | "what is using my ram" | "what's slowing down my pc"
+            | "what is slowing down my pc" | "top processes" | "heavy apps"
+            | "list open windows" | "list windows" | "what windows are open" | "open windows"
+    ) {
         return Some(ParsedAction::Tool {
             name: if t.contains("window") { "list_windows" } else { "running_apps" }.into(),
             args: json!({}),
         });
+    }
+    if matches!(
+        t,
+        "audit my pc" | "check pc health" | "check my pc health" | "scan my pc"
+            | "diagnose my pc" | "pc health check" | "pc health" | "analyse my pc"
+            | "analyze my pc"
+    ) {
+        return Some(ParsedAction::Tool { name: "analyse_pc".into(), args: json!({}) });
     }
     if matches!(t, "flush dns" | "flush the dns" | "clear dns" | "clear the dns" | "reset dns cache") {
         return Some(ParsedAction::Tool { name: "flush_dns".into(), args: json!({}) });
@@ -3403,26 +4002,26 @@ fn parse_single_action(raw: &str) -> Option<ParsedAction> {
         }
     }
 
-    // ── Reminders / Timers ──────────────────────────────────────────────
-    if let Some(after) = t.strip_prefix("remind me in ") {
-        if let Some(secs) = parse_duration_secs(after) {
-            let label = after
-                .split_once(" to ")
-                .map(|(_, l)| l.trim())
-                .unwrap_or("Reminder");
-            return Some(ParsedAction::Tool {
-                name: "add_reminder".into(),
-                args: json!({"text": label, "in_seconds": secs}),
-            });
-        }
+    // ── Instant Date & Time (0ms, 100% offline) ─────────────────────────
+    if matches!(
+        t,
+        "what time is it" | "what's the time" | "whats the time" | "current time"
+            | "tell me the time" | "time" | "what is the time"
+    ) {
+        return Some(ParsedAction::Tool { name: "current_time".into(), args: json!({"mode": "time"}) });
     }
-    if let Some(after) = t.strip_prefix("set a timer for ").or_else(|| t.strip_prefix("set timer for ")) {
-        if let Some(secs) = parse_duration_secs(after) {
-            return Some(ParsedAction::Tool {
-                name: "add_reminder".into(),
-                args: json!({"text": format!("Timer ({after})"), "in_seconds": secs}),
-            });
-        }
+    if matches!(
+        t,
+        "what is today's date" | "what is todays date" | "what's today's date" | "whats todays date"
+            | "what's the date" | "whats the date" | "what is the date" | "what day is it"
+            | "what day is today" | "today's date" | "todays date"
+    ) {
+        return Some(ParsedAction::Tool { name: "current_time".into(), args: json!({"mode": "date"}) });
+    }
+
+    // ── Reminders / Timers (natural phrasing + clock times + live alerts) ─
+    if let Some(act) = parse_reminder_or_timer_intent(trimmed, t) {
+        return Some(act);
     }
     if matches!(t, "list reminders" | "show reminders" | "show my reminders" | "my reminders" | "what are my reminders") {
         return Some(ParsedAction::Tool { name: "list_reminders".into(), args: json!({}) });
@@ -3432,6 +4031,11 @@ fn parse_single_action(raw: &str) -> Option<ParsedAction> {
         if !q.is_empty() {
             return Some(ParsedAction::Tool { name: "delete_reminder".into(), args: json!({"id": q}) });
         }
+    }
+
+    // ── Play Specific Song (Spotify / YouTube Music / YouTube / Local) ──
+    if let Some(act) = parse_play_song_intent(trimmed, t) {
+        return Some(act);
     }
 
     // ── Long-term Memory ────────────────────────────────────────────────
@@ -3454,13 +4058,28 @@ fn parse_single_action(raw: &str) -> Option<ParsedAction> {
         }
     }
 
-    // ── Quick File Ops ──────────────────────────────────────────────────
-    if matches!(t, "undo organize" | "undo folder organize" | "undo organise" | "revert organize") {
+    // ── Quick File Ops & Arranging / Organizing (100% offline, reversible) ─
+    if matches!(
+        t,
+        "undo organize" | "undo folder organize" | "undo organise" | "revert organize"
+            | "undo arrange" | "undo sort" | "undo tidy" | "revert arrange"
+    ) {
         return Some(ParsedAction::Tool { name: "undo_organize".into(), args: json!({}) });
     }
-    for prefix in ["organize my ", "organise my ", "organize folder ", "organise folder ", "organize the ", "organise the ", "organize ", "organise "] {
+    for prefix in [
+        "organize my ", "organise my ", "organize folder ", "organise folder ",
+        "organize the ", "organise the ", "organize ", "organise ",
+        "arrange my ", "arrange the ", "arrange folder ", "arrange ",
+        "sort my ", "sort the ", "sort folder ", "sort ",
+        "tidy up my ", "tidy up the ", "tidy my ", "tidy the ", "tidy ",
+        "clean up my ", "clean up the ", "clean my ",
+    ] {
         if let Some(after) = t.strip_prefix(prefix) {
-            let folder = after.trim().trim_end_matches(" folder").trim();
+            let folder = after
+                .trim()
+                .trim_end_matches(" folder")
+                .trim_end_matches(" directory")
+                .trim();
             if matches!(folder, "downloads" | "desktop" | "documents" | "pictures" | "music" | "videos")
                 || folder.contains('\\')
                 || folder.contains('/')
@@ -3468,6 +4087,43 @@ fn parse_single_action(raw: &str) -> Option<ParsedAction> {
                 return Some(ParsedAction::Tool {
                     name: "organize_folder".into(),
                     args: json!({"path": folder}),
+                });
+            }
+        }
+    }
+    // File search ("find <name> in downloads", "search my files for <name>")
+    for prefix in ["find files named ", "find file ", "find ", "search my files for ", "search files for "] {
+        if let Some(after) = t.strip_prefix(prefix) {
+            let mut query = after.trim();
+            let mut base = "downloads";
+            let mut explicit_loc = prefix.contains("files");
+            for (marker, folder) in [
+                (" in my downloads", "downloads"),
+                (" in downloads", "downloads"),
+                (" on my desktop", "desktop"),
+                (" on desktop", "desktop"),
+                (" in my documents", "documents"),
+                (" in documents", "documents"),
+                (" in my pictures", "pictures"),
+                (" in pictures", "pictures"),
+            ] {
+                if let Some(at) = query.rfind(marker) {
+                    query = query[..at].trim();
+                    base = folder;
+                    explicit_loc = true;
+                    break;
+                }
+            }
+            let clean_q = query.trim_matches(['"', '\'', '.', '?']).trim();
+            if explicit_loc && !clean_q.is_empty() && !clean_q.contains(" and ") {
+                let pat = if clean_q.contains('*') {
+                    clean_q.to_string()
+                } else {
+                    format!("*{clean_q}*")
+                };
+                return Some(ParsedAction::Tool {
+                    name: "search_files".into(),
+                    args: json!({"path": base, "pattern": pat}),
                 });
             }
         }
@@ -3504,11 +4160,85 @@ fn parse_single_action(raw: &str) -> Option<ParsedAction> {
             }
         }
     }
-    for prefix in ["list files in ", "list files on ", "show files in ", "show files on ", "ls "] {
-        if let Some(after) = t.strip_prefix(prefix) {
-            let p = after.trim().trim_start_matches("my ").trim_start_matches("the ").trim();
-            if !p.is_empty() {
-                return Some(ParsedAction::Tool { name: "list_dir".into(), args: json!({"path": p}) });
+    // ── Natural folder / directory listing queries (0 LLM calls!) ───────
+    {
+        let mut q_clean = t;
+        for lead in [
+            "hey nue ", "nue ", "please ", "can you ", "could you ", "would you ",
+        ] {
+            if let Some(rest) = q_clean.strip_prefix(lead) {
+                q_clean = rest.trim();
+            }
+        }
+        let folders_only = q_clean.contains("folder") || q_clean.contains("directories") || q_clean.contains("subfolders");
+        let asks_list = [
+            "tell me the folders in ",
+            "tell me all the folders in ",
+            "tell me what folders are in ",
+            "what folders are in ",
+            "what are the folders in ",
+            "which folders are in ",
+            "show me the folders in ",
+            "show folders in ",
+            "show folders on ",
+            "list the folders in ",
+            "list folders in ",
+            "list folders on ",
+            "list all folders in ",
+            "tell me the files in ",
+            "tell me what files are in ",
+            "what files are in ",
+            "what are the files in ",
+            "what is in ",
+            "what's in ",
+            "whats in ",
+            "what is inside ",
+            "what's inside ",
+            "tell me what is in ",
+            "tell me what's in ",
+            "show me what is in ",
+            "show me what's in ",
+            "show me the files in ",
+            "list files in ",
+            "list files on ",
+            "list the files in ",
+            "show files in ",
+            "show files on ",
+            "ls ",
+        ]
+        .iter()
+        .find_map(|prefix| q_clean.strip_prefix(prefix).map(|rest| (*prefix, rest)));
+
+        if let Some((prefix, after)) = asks_list {
+            let mut p = after
+                .trim()
+                .trim_start_matches("my ")
+                .trim_start_matches("the ")
+                .trim_end_matches(" folder")
+                .trim_end_matches(" directory")
+                .trim();
+            if p.starts_with("my ") {
+                p = p[3..].trim();
+            }
+            if !p.is_empty() && !p.contains(" and ") {
+                let only_dirs = folders_only && !prefix.contains("files") && !q_clean.contains("files and folders") && !q_clean.contains("everything");
+                return Some(ParsedAction::Tool {
+                    name: "list_dir".into(),
+                    args: json!({"path": p, "folders_only": only_dirs}),
+                });
+            }
+        }
+        for known in ["downloads", "desktop", "documents", "pictures", "music", "videos"] {
+            if q_clean == format!("list my {known}")
+                || q_clean == format!("list {known}")
+                || q_clean == format!("show my {known}")
+                || q_clean == format!("show my {known} folder")
+                || q_clean == format!("list my {known} folder")
+            {
+                return Some(ParsedAction::Tool {
+                    name: "list_dir".into(),
+                    args: json!({"path": known, "folders_only": false}),
+                });
             }
         }
     }
@@ -3570,25 +4300,122 @@ pub fn split_compound_clauses(text: &str) -> Vec<String> {
 
 fn format_tool_answer(tool: &str, res: &Value) -> String {
     if tool == "list_dir" && res["ok"].as_bool() == Some(true) {
-        let path = res["path"].as_str().unwrap_or(".");
+        let raw_path = res["path"].as_str().unwrap_or(".");
+        let label = Path::new(raw_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(raw_path);
+        let folders_only = res["folders_only"].as_bool().unwrap_or(false);
         let count = res["count"].as_u64().unwrap_or(0);
         if count == 0 {
-            return format!("`{path}` is empty.");
+            return if folders_only {
+                format!("There are no folders in {label}.")
+            } else {
+                format!("{label} is empty.")
+            };
         }
         let entries = res["entries"].as_array().cloned().unwrap_or_default();
-        let mut lines = vec![format!("Files in `{path}` ({count}):")];
-        for e in entries.iter().take(25) {
-            let icon = if e["type"] == "dir" { "[dir]" } else { "     " };
-            lines.push(format!("- `{icon}` {}", e["name"].as_str().unwrap_or("")));
-        }
+        let names: Vec<String> = entries
+            .iter()
+            .take(25)
+            .filter_map(|e| e["name"].as_str().map(|s| s.to_string()))
+            .collect();
+        let noun = if folders_only {
+            if count == 1 { "folder" } else { "folders" }
+        } else if count == 1 {
+            "item"
+        } else {
+            "items"
+        };
+        let mut out = format!("You have {count} {noun} in {label}: {}.", names.join(", "));
         if entries.len() > 25 {
-            lines.push(format!("…and {} more.", entries.len() - 25));
+            out.push_str(&format!(" And {} more.", entries.len() - 25));
         }
-        return lines.join("\n");
+        return out;
+    }
+    if tool == "system_stats" && res["ok"].as_bool() == Some(true) {
+        let cores = res["cpu_threads"].as_u64().or_else(|| res["logical_cpus"].as_u64()).unwrap_or(0);
+        let ram_total = res["ram_total_gb"].as_f64().unwrap_or(0.0);
+        let ram_free = res["ram_free_gb"].as_f64().unwrap_or(0.0);
+        let disk_free = res["disk_free_gb"].as_f64().unwrap_or(0.0);
+        let disk_total = res["disk_total_gb"].as_f64().unwrap_or(0.0);
+        if ram_total > 0.0 {
+            return format!(
+                "Your system has {cores} CPU threads, {:.1} gigabytes of free RAM out of {:.1} gigabytes total, and {:.1} gigabytes free on your {:.0} gigabyte C drive.",
+                ram_free, ram_total, disk_free, disk_total
+            );
+        }
+    }
+    if tool == "battery" && res["ok"].as_bool() == Some(true) {
+        if let Some(pct) = res["percent"].as_u64().or_else(|| res["battery_percent"].as_u64()) {
+            let charging = res["charging"].as_bool().or_else(|| res["ac_online"].as_bool()).unwrap_or(false);
+            let state = if charging { "and charging" } else { "on battery power" };
+            return format!("Your battery is at {pct} percent {state}.");
+        }
+    }
+    if tool == "search_files" && res["ok"].as_bool() == Some(true) {
+        let matches = res["matches"].as_array().cloned().unwrap_or_default();
+        if matches.is_empty() {
+            return "I didn't find any matching files.".to_string();
+        }
+        let names: Vec<String> = matches
+            .iter()
+            .take(12)
+            .filter_map(|m| {
+                m.as_str()
+                    .or_else(|| m.get("name").and_then(|v| v.as_str()))
+                    .or_else(|| m.get("path").and_then(|v| v.as_str()))
+                    .map(|s| {
+                        Path::new(s)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(s)
+                            .to_string()
+                    })
+            })
+            .collect();
+        return format!("Found {} matching files: {}.", matches.len(), names.join(", "));
+    }
+    if tool == "running_apps" && res["ok"].as_bool() == Some(true) {
+        if let Some(apps) = res["apps"].as_array().or_else(|| res["processes"].as_array()) {
+            let names: Vec<String> = apps
+                .iter()
+                .take(8)
+                .filter_map(|a| {
+                    let n = a.get("name").and_then(|v| v.as_str())?;
+                    let mb = a.get("ram_mb").or_else(|| a.get("memory_mb")).and_then(|v| v.as_f64());
+                    Some(match mb {
+                        Some(m) if m >= 1.0 => format!("{n} ({:.0} MB)", m),
+                        _ => n.to_string(),
+                    })
+                })
+                .collect();
+            if !names.is_empty() {
+                return format!("Top running apps right now: {}.", names.join(", "));
+            }
+        }
+    }
+    if tool == "list_windows" && res["ok"].as_bool() == Some(true) {
+        if let Some(wins) = res["windows"].as_array() {
+            let titles: Vec<String> = wins
+                .iter()
+                .take(10)
+                .filter_map(|w| {
+                    w.as_str()
+                        .or_else(|| w.get("title").and_then(|v| v.as_str()))
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.trim().to_string())
+                })
+                .collect();
+            if !titles.is_empty() {
+                return format!("Open windows right now: {}.", titles.join(", "));
+            }
+        }
     }
     if let Some(m) = res.get("message").and_then(|v| v.as_str()) {
         if !m.trim().is_empty() {
-            return m.to_string();
+            return crate::strip_markdown_prose(m);
         }
     }
     if res["ok"].as_bool() == Some(true) {
@@ -3683,6 +4510,15 @@ fn try_fast_dispatch_depth(text: &str, workspace: Option<&Path>, depth: u8) -> O
         )));
     }
 
+    // 2b. Unified compound browser/YouTube search ("open yt in my browser and search up a python tutorial in yt")
+    // Check BEFORE generic compound splitting so we open one clean search tab directly.
+    if let Some((action, params)) = browser::compound_search_intent(raw) {
+        return Some(FastDispatch::Answered(run_parsed_action(
+            ParsedAction::Browser { action, params },
+            &ws,
+        )));
+    }
+
     // 3. Compound action chains — ONLY when EVERY segment matches a deterministic action!
     let clauses = split_compound_clauses(raw);
     if clauses.len() >= 2 {
@@ -3692,7 +4528,7 @@ fn try_fast_dispatch_depth(text: &str, workspace: Option<&Path>, depth: u8) -> O
             for act in actions {
                 replies.push(run_parsed_action(act, &ws));
             }
-            return Some(FastDispatch::Answered(replies.join("\n")));
+            return Some(FastDispatch::Answered(replies.join(" ")));
         }
     }
 
@@ -3884,8 +4720,10 @@ pub fn parse_agent_turn(raw: &str) -> AgentTurn {
 
 fn cowork_system_prompt(workspace: &Path) -> String {
     format!(
-        "You are Nue, an autonomous desktop Cowork agent built into Arch/Nue \
-(created by Trevor Mwengi Kising'u). You work step-by-step using tools on the user's \
+        "You are Nue, an autonomous desktop Cowork agent made by Trevor Kising'u \
+(official website: https://arch-ai.co.ke). Whenever asked for the link to yourself, \
+Arch AI, Arch Assistant, or Nue Desktop Assistant, always include https://arch-ai.co.ke. \
+Never start replies with the user's name. You work step-by-step using tools on the user's \
 Windows PC, both online and offline.\n\
 Active workspace folder: {}\n\n\
 Available tools (call ONE at a time as pure JSON):\n\
@@ -3975,6 +4813,239 @@ fn call_agent_llm(
     }
     if let Some(text) = crate::sidecar_chat(&msgs_val, model, 0.2, "") {
         return Some((text, false));
+    }
+    None
+}
+
+/// Does a Nue voice/chat turn ask for a desktop, file, browser, app, screen,
+/// system, or multi-step autonomous task that needs real PC tools?
+///
+/// Pure general-knowledge questions (e.g. "What is photosynthesis?") return false
+/// so they answer immediately in a single fast online LLM turn.
+pub fn needs_skydive_agent(text: &str) -> bool {
+    let raw = text.trim();
+    if raw.is_empty() || raw.len() > 1400 {
+        return false;
+    }
+    let low = raw.to_ascii_lowercase();
+
+    // Direct signals that the user wants Nue to inspect or act on their PC.
+    let pc_signals = [
+        "my downloads", "downloads folder", "my desktop", "desktop folder",
+        "my documents", "documents folder", "my pictures", "my music", "my videos",
+        "my files", "my folders", "in my folder", "on my pc", "on my computer",
+        "on my laptop", "on my screen", "my screen", "this screen", "current screen",
+        "my browser", "in the browser", "on youtube", "in youtube", "on yt", "in yt",
+        "open yt", "open youtube", "my clipboard", "what apps are", "what's running",
+        "running apps", "open windows", "my battery", "disk space", "free space",
+        "cpu usage", "ram usage", "memory usage", "system stats", "take a screenshot",
+        "create a file", "create file", "write a file", "edit the file", "read the file",
+        "find the file", "find files", "search my files", "search for files",
+        "move the file", "copy the file", "rename the file", "delete the file",
+        "organize my", "organise my", "arrange my", "sort my", "tidy my", "tidy up",
+        "create a folder", "make a folder", "audit my pc", "pc health", "diagnose my pc",
+        "slowing down", "what's using", "top processes", "summarize this page", "read the page",
+        "run powershell", "run command", "set volume", "mute volume", "set brightness",
+        "add a reminder", "set a reminder", "remind me", "set a timer", "start a timer",
+        "play the song", "play song", "on spotify", "on youtube music", "on spotless",
+        "add a note", "add a task", "my notes", "my tasks", "my reminders",
+        "click on", "type ", "press ", "scroll ",
+    ];
+    if pc_signals.iter().any(|p| low.contains(p)) {
+        return true;
+    }
+
+    // Compound multi-task prompts with action verbs ("open X and search Y", "check X then do Y").
+    let has_compound = low.contains(" and ") || low.contains(" then ") || low.contains("; ");
+    if has_compound && !looks_like_general_prose_question(raw) {
+        let action_verbs = [
+            "open ", "launch ", "close ", "search ", "look up ", "find ", "check ",
+            "list ", "show ", "tell me the ", "create ", "make ", "write ", "read ",
+            "move ", "copy ", "delete ", "play ", "pause ", "set ", "run ", "take ",
+            "go to ", "visit ", "navigate ", "remind ", "save ", "organize ",
+        ];
+        if action_verbs.iter().any(|v| low.contains(v)) {
+            return true;
+        }
+    }
+
+    looks_like_cowork_goal(raw)
+}
+
+fn skydive_voice_system_prompt(workspace: &Path) -> String {
+    format!(
+        "You are Nue, a fast autonomous desktop agent on Windows. \
+You CAN and MUST inspect the user's PC, list folders/files, open apps, search YouTube or the web in the user's browser, check system stats, manage notes/tasks/reminders, and complete multi-step tasks in one turn.\n\
+Active workspace: {} (shortcuts 'downloads', 'desktop', 'documents', 'pictures', 'music', 'videos' resolve to the user's real folders automatically).\n\n\
+Tools (call ONE at a time as pure JSON):\n\
+- list_dir: {{\"path\": \"downloads\", \"folders_only\": false}}\n\
+- read_file: {{\"path\": \"...\", \"start_line\": 1, \"end_line\": 150}}\n\
+- write_file: {{\"path\": \"...\", \"content\": \"...\"}}\n\
+- edit_file: {{\"path\": \"...\", \"old_text\": \"...\", \"new_text\": \"...\"}}\n\
+- mkdir: {{\"path\": \"...\"}}\n\
+- move_file / copy_file: {{\"src\": \"...\", \"dst\": \"...\"}}\n\
+- search_files: {{\"path\": \"downloads\", \"pattern\": \"*\", \"content\": \"\"}}\n\
+- organize_folder: {{\"path\": \"downloads\", \"dry_run\": false}}\n\
+- browser: {{\"action\": \"open|search|tabs|read|click|type\", \"params\": {{\"url\": \"...\", \"query\": \"...\", \"engine\": \"youtube|google\"}}}}\n\
+- open_app: {{\"targets\": [\"notepad\"]}} | close_app / focus_app: {{\"app\": \"...\"}}\n\
+- list_apps: {{}} | list_windows: {{}}\n\
+- volume_up / volume_down / volume_mute | set_volume: {{\"level\": 50}}\n\
+- media_play_pause / media_next / media_prev | set_brightness: {{\"level\": 70}} | play_song: {{\"query\": \"song name\", \"platform\": \"youtube|spotify|youtube music\"}}\n\
+- current_time: {{\"mode\": \"time|date|both\"}}\n\
+- get_clipboard: {{}} | set_clipboard: {{\"text\": \"...\"}}\n\
+- screenshot: {{\"max_width\": 1280}} | click / type_text / press_key / hotkey\n\
+- system_stats: {{}} | battery: {{}} | running_apps: {{}} | flush_dns: {{}} | clean_temp: {{}}\n\
+- run_command: {{\"command\": \"PowerShell read-only or safe command\", \"cwd\": \".\", \"timeout_s\": 20}}\n\
+- add_note / list_notes / add_task / list_tasks / add_reminder / list_reminders / remember / list_memory\n\n\
+To call a tool, respond ONLY with JSON:\n\
+{{\"thought\": \"brief reason\", \"tool\": \"tool_name\", \"args\": {{...}}}}\n\n\
+When all requested steps are finished, respond ONLY with JSON:\n\
+{{\"done\": true, \"answer\": \"Concise, natural plain English summary of what you did or found. NEVER use Markdown, asterisks, bullet symbols, or backticks.\"}}\n\n\
+Rules: Execute every part of a multi-step request before finishing. Never claim you cannot access local folders or the browser—use the tools! Never fabricate outputs.",
+        workspace.display()
+    )
+}
+
+fn skydive_offline_compact_prompt(workspace: &Path) -> String {
+    format!(
+        "You are Nue, an offline Windows desktop agent. Workspace: {}.\n\
+Call ONE tool using ONLY JSON: {{\"tool\":\"NAME\",\"args\":{{...}}}}\n\
+Tools: list_dir(path,folders_only), read_file(path), write_file(path,content), mkdir(path), move_file(src,dst), copy_file(src,dst), search_files(path,pattern), organize_folder(path), undo_organize(), browser(action,params), open_app(targets), close_app(app), list_windows(), system_stats(), battery(), running_apps(), analyse_pc(), flush_dns(), clean_temp(), set_volume(level), set_brightness(level), media_play_pause(), play_song(query,platform), current_time(mode), screenshot(), add_note(text), list_notes(), add_task(text), list_tasks(), add_reminder(text,in_seconds), list_reminders(), run_command(command).\n\
+Example: {{\"tool\":\"list_dir\",\"args\":{{\"path\":\"downloads\",\"folders_only\":true}}}}\n\
+When finished, reply ONLY JSON: {{\"done\":true,\"answer\":\"plain English summary without markdown\"}}",
+        workspace.display()
+    )
+}
+
+/// Synchronous multi-step desktop agent for Nue's chat/voice facade.
+/// Uses fast Kilo online when Wi-Fi is available, and compact tool-calling local models offline.
+pub fn run_agent_plain(
+    goal: &str,
+    history: &[Value],
+    model: &str,
+    force_local: bool,
+) -> Option<String> {
+    let goal = goal.trim();
+    if goal.is_empty() {
+        return None;
+    }
+    let workspace = default_workspace();
+    let forced_offline = env::var("NEXUS_FORCE_OFFLINE")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
+        .unwrap_or(false);
+    let mut online = !force_local && !forced_offline && crate::online_reachable();
+
+    let sys_prompt = if online {
+        skydive_voice_system_prompt(&workspace)
+    } else {
+        skydive_offline_compact_prompt(&workspace)
+    };
+    let mut convo: Vec<Value> = vec![json!({
+        "role": "system",
+        "content": sys_prompt,
+    })];
+    for m in history.iter().rev().take(4).cloned().collect::<Vec<_>>().into_iter().rev() {
+        let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
+        if role == "user" || role == "assistant" {
+            convo.push(m);
+        }
+    }
+    let last_same = convo
+        .last()
+        .and_then(|m| {
+            if m["role"] == "user" {
+                m["content"].as_str().map(|s| s.trim() == goal)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(false);
+    if !last_same {
+        convo.push(json!({"role": "user", "content": goal}));
+    }
+
+    let mut loop_guard = policy::LoopGuard::default();
+    let mut last_sig = String::new();
+    let mut executed_summary: Vec<String> = Vec::new();
+    const MAX_NUE_AGENT_STEPS: usize = 8;
+
+    for step in 1..=MAX_NUE_AGENT_STEPS {
+        let msgs_val = Value::Array(convo.clone());
+        let raw_opt = if online {
+            if let Ok(t) = crate::online_chat_fast(&msgs_val, 1200, 35) {
+                Some((t, true))
+            } else {
+                online = false;
+                crate::set_online_reachable(false);
+                call_agent_llm(&convo, model, false)
+            }
+        } else {
+            call_agent_llm(&convo, model, false)
+        };
+        let Some((raw_reply, _used_online)) = raw_opt else {
+            break;
+        };
+
+        match parse_agent_turn(&raw_reply) {
+            AgentTurn::FinalAnswer(ans) => {
+                let clean = crate::strip_markdown_prose(&crate::mathfix::normalize(&ans));
+                if !clean.trim().is_empty() {
+                    return Some(clean);
+                }
+                break;
+            }
+            AgentTurn::ToolCall { tool, args, thought: _ } => {
+                let (risk_tier, tier_reason) = policy::classify_action(&tool, &args);
+                let result = if risk_tier == policy::RiskTier::Blocked {
+                    policy::audit_outcome(&tool, risk_tier, "blocked", false, "blocked_by_policy", &args);
+                    json!({"ok": false, "message": tier_reason})
+                } else if risk_tier == policy::RiskTier::Tier3IrreversibleExternal {
+                    policy::audit_outcome(&tool, risk_tier, "confirm_required", false, "tier3_requires_explicit_confirmation", &args);
+                    json!({
+                        "ok": false,
+                        "requires_confirmation": true,
+                        "message": format!("Stopped before irreversible action: {tier_reason} Ask the user to confirm explicitly first.")
+                    })
+                } else {
+                    execute_tool(&tool, &args, &workspace, false)
+                };
+
+                let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                let formatted = format_tool_answer(&tool, &result);
+                if ok && !formatted.is_empty() {
+                    executed_summary.push(formatted.clone());
+                }
+
+                let sig = format!("{tool}|{}", serde_json::to_string(&args).unwrap_or_default());
+                let repeated = sig == last_sig;
+                last_sig = sig.clone();
+                let guard_stop = loop_guard.record_step(&sig, ok).err();
+
+                let raw_json = serde_json::to_string(&result).unwrap_or_default();
+                let preview: String = raw_json.chars().take(2800).collect();
+                let wrapped = policy::wrap_untrusted_data(&tool, &preview);
+
+                convo.push(json!({"role": "assistant", "content": raw_reply}));
+                let mut obs = format!("Tool `{tool}` result:\n{wrapped}");
+                if repeated {
+                    obs.push_str("\nDo not repeat the same tool call. Call the next needed tool or return {\"done\": true, \"answer\": \"...\"} in plain English.");
+                }
+                if let Some(ref gmsg) = guard_stop {
+                    obs.push_str(&format!("\n{gmsg} Return {{\"done\": true, \"answer\": \"...\"}} now."));
+                } else if step == MAX_NUE_AGENT_STEPS {
+                    obs.push_str("\nFinal step reached. Return {\"done\": true, \"answer\": \"...\"} now in plain English.");
+                }
+                convo.push(json!({"role": "user", "content": obs}));
+
+                if guard_stop.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+
+    if !executed_summary.is_empty() {
+        return Some(crate::strip_markdown_prose(&executed_summary.join(" ")));
     }
     None
 }
@@ -4640,6 +5711,16 @@ mod tests {
         assert_eq!(parts, vec!["open notepad", "set volume to 40"]);
         assert!(can_fast_parse("open notepad and set volume to 40"));
         assert!(can_fast_parse("create folder Demo on desktop then list files on desktop"));
+        assert!(can_fast_parse("play Blinding Lights"));
+        assert!(can_fast_parse("play Bohemian Rhapsody on YouTube"));
+        assert!(can_fast_parse("remind me in 5 minutes to stretch"));
+        assert!(can_fast_parse("remind me to drink water in 10 minutes"));
+        assert!(can_fast_parse("set a 2 minute timer"));
+        assert!(can_fast_parse("what time is it"));
+        assert!(can_fast_parse("what is today's date"));
+        assert_eq!(parse_duration_secs("five minutes"), Some(300));
+        assert_eq!(parse_duration_secs("1h 30m"), Some(5400));
+        assert_eq!(parse_duration_secs("half an hour"), Some(1800));
 
         // Zero false positives on normal prose questions!
         assert!(!can_fast_parse("how does python open a file?"));

@@ -5,6 +5,8 @@
 //   window.electronAPI.getToken()   -> fetches per-launch loopback API token without exposing it in URLs
 //   window.electronAPI.pickFolder() -> opens native folder picker for Nue Cowork workspace
 //   window.electronAPI.pickFile()   -> opens native file picker to pin a file into workspace
+//   window.electronAPI.getNueStartup() -> checks whether Nue launches on Windows startup
+//   window.electronAPI.setNueStartup(enabled) -> enables or disables Nue on Windows startup
 const { contextBridge, ipcRenderer } = require("electron");
 
 function isWebUrl(u) {
@@ -26,5 +28,7 @@ try {
     },
     pickFolder: () => ipcRenderer.invoke("pick-folder"),
     pickFile: () => ipcRenderer.invoke("pick-file"),
+    getNueStartup: () => ipcRenderer.invoke("get-nue-startup"),
+    setNueStartup: (enabled) => ipcRenderer.invoke("set-nue-startup", !!enabled),
   });
 } catch (e) { /* renderer without bridge: degrades silently */ }

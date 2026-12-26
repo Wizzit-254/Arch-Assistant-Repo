@@ -1,0 +1,6 @@
+# Serve clean download URLs and update manifest for Arch and Nue installers via GitHub Releases CDN
+RewriteEngine On
+RewriteRule ^downloads/ArchAssistantSetup-x64\.exe$ https://github.com/Wizzit-254/Arch-Assistant-Repo/releases/download/v3.5.0/ArchAssistantSetup-x64.exe [R=302,L]
+RewriteRule ^downloads/NueSetup-x64\.exe$ https://github.com/Wizzit-254/Arch-Assistant-Repo/releases/download/v3.5.0/NueSetup-x64.exe [R=302,L]
+RewriteRule ^downloads/updates\.json$ https://github.com/Wizzit-254/Arch-Assistant-Repo/releases/download/v3.5.0/updates.json [R=302,L]
+RewriteRule ^downloads/ArchAssistant-macOS\.command$ https://github.com/Wizzit-254/Arch-Assistant-Repo/releases/download/v3.1.0/ArchAssistant-3.1.0-macOS-arm64.dmg [R=302,L]

@@ -1,6 +1,6 @@
 """First-party JSON-RPC 2.0 Stdio MCP Server (`Nue.exe --mcp`).
 
-Allows external MCP clients (Claude Code, Antigravity, Codex, Claude Desktop) to read/write
+Allows external Model Context Protocol (MCP) clients to read/write
 Nue's local SQLite tasks, notes, reminders, habits, memories, and send non-intrusive toast
 messages to the running Nue pill — strictly offline with zero network egress.
 """

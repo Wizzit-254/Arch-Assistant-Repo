@@ -774,39 +774,50 @@ fn engine_stream(
 
 // ── the intent ────────────────────────────────────────────────────────────
 
-/// Does this request look like one of the bar's internal classifier or tool
-/// calls (which need a small, structured answer) rather than a real question?
+/// Does this request look like a tiny internal yes/no or single-word classifier
+/// call rather than a real user question or command?
+///
+/// IMPORTANT: `Nue.exe`'s normal chat system prompt mentions tools and JSON
+/// schemas, so we must NEVER flag a real user turn with a full assistant prompt
+/// as a local-only classifier (which would bypass online Kilo Code and Cowork!).
 fn looks_like_classifier(messages: &Value) -> bool {
-    let mut text = String::new();
-    if let Some(arr) = messages.as_array() {
-        for m in arr {
-            let c = extract_message_text(m);
-            if !c.is_empty() {
-                text.push_str(&c.to_lowercase());
-                text.push('\n');
-            }
+    let Some(arr) = messages.as_array() else {
+        return false;
+    };
+    let mut sys_text = String::new();
+    let mut user_text = String::new();
+    for m in arr {
+        let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("");
+        let c = extract_message_text(m);
+        if c.is_empty() {
+            continue;
+        }
+        if role == "system" {
+            sys_text.push_str(&c.to_lowercase());
+            sys_text.push('\n');
+        } else if role == "user" {
+            user_text = c;
         }
     }
-    let markers = [
-        "reply with json",
-        "respond with json",
-        "output json",
-        "return json",
-        "tool_call",
-        "tool call",
-        "classify",
-        "classifier",
-        "extract the intent",
-        "which tool",
-        "choose a tool",
-        "tool name",
+    let sys_trim = sys_text.trim();
+    // If there is no user message, allow short JSON-only probes (unit tests / health).
+    if user_text.trim().is_empty() {
+        return sys_trim.contains("reply with json")
+            || sys_trim.contains("respond with json")
+            || sys_trim.contains("valid json");
+    }
+    // Never misclassify full assistant prompts (e.g. Nue's main chat prompt).
+    if sys_trim.len() > 450 {
+        return false;
+    }
+    let strict_markers = [
         "answer with one word",
-        "one of the following",
-        "valid json",
-        "confidence",
+        "reply yes or no",
+        "binary classifier",
         "is the user asking",
+        "classify the intent",
     ];
-    markers.iter().any(|m| text.contains(m))
+    strict_markers.iter().any(|m| sys_trim.contains(m))
 }
 
 fn contains_word(haystack: &str, needle: &str) -> bool {
@@ -2202,6 +2213,44 @@ fn main() {
                 .stderr(Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
+        }
+    }
+
+    // Pre-warm the local Kokoro-82M TTS server in the background so narration
+    // starts immediately as soon as the first answer completes.
+    {
+        let tts_port: u16 = std::env::var("NUE_KOKORO_PORT")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(48099);
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], tts_port));
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_err() {
+            let script = backend_dir().join("kokoro_tts_server.py");
+            if script.is_file() {
+                let mut py = "pythonw.exe".to_string();
+                if let Ok(local) = std::env::var("LOCALAPPDATA") {
+                    for ver in ["Python312", "Python313", "Python311", "Python314"] {
+                        let cand = PathBuf::from(&local)
+                            .join("Programs")
+                            .join("Python")
+                            .join(ver)
+                            .join("pythonw.exe");
+                        if cand.is_file() {
+                            py = cand.to_string_lossy().to_string();
+                            break;
+                        }
+                    }
+                }
+                let _ = Command::new(&py)
+                    .arg(&script)
+                    .env("NUE_KOKORO_PORT", tts_port.to_string())
+                    .env("ONNX_PROVIDER", "CPUExecutionProvider")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+                    .spawn();
+            }
         }
     }
 

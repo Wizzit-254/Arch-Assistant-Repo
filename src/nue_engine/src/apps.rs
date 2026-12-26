@@ -710,10 +710,6 @@ const WEB_SITES: &[(&str, &str)] = &[
     ("yt studio", "https://studio.youtube.com"),
     ("discord", "https://discord.com/app/login"),
     ("discord web", "https://discord.com/app/login"),
-    ("chatgpt", "https://chatgpt.com"),
-    ("gpt", "https://chatgpt.com"),
-    ("openai", "https://chatgpt.com"),
-    ("claude", "https://claude.ai"),
     ("notion", "https://www.notion.so"),
     ("canva", "https://www.canva.com"),
     ("slack", "https://app.slack.com"),
@@ -1558,7 +1554,7 @@ mod tests {
             match_site("discord"),
             Some("https://discord.com/app/login")
         );
-        assert_eq!(match_site("chatgpt"), Some("https://chatgpt.com"));
+        assert_eq!(match_site("github"), Some("https://github.com"));
         assert_eq!(
             match_site("instagram"),
             Some("https://www.instagram.com")
@@ -1574,7 +1570,7 @@ mod tests {
     #[test]
     fn intent_accepts_web_apps_without_a_desktop_install() {
         assert!(intent("open discord").is_some());
-        assert!(intent("open chatgpt").is_some());
+        assert!(intent("open github").is_some());
     }
 
     #[test]

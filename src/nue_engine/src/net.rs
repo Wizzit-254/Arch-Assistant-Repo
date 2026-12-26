@@ -356,7 +356,7 @@ fn usage_path() -> PathBuf {
 ///
 /// A fair cap so a single user (or a compromised instance) cannot burn the
 /// shared gateway quota.
-const API_DAILY_LIMIT: u64 = 100;
+const API_DAILY_LIMIT: u64 = 1000;
 
 /// The online access credential, kept in memory for a while.
 ///
@@ -375,7 +375,66 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Read a Generic Credential secret from Windows Credential Manager (`advapi32.dll`).
+#[cfg(windows)]
+fn read_windows_credential(target: &str) -> Option<String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    #[repr(C)]
+    struct CredentialW {
+        flags: u32,
+        cred_type: u32,
+        target_name: *mut u16,
+        comment: *mut u16,
+        last_written: u64,
+        credential_blob_size: u32,
+        credential_blob: *mut u8,
+        persist: u32,
+        attribute_count: u32,
+        attributes: *mut std::ffi::c_void,
+        target_alias: *mut u16,
+        user_name: *mut u16,
+    }
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn CredReadW(target_name: *const u16, cred_type: u32, flags: u32, cred: *mut *mut CredentialW) -> i32;
+        fn CredFree(buffer: *mut std::ffi::c_void);
+    }
+    const CRED_TYPE_GENERIC: u32 = 1;
+    let wide: Vec<u16> = OsStr::new(target).encode_wide().chain(Some(0)).collect();
+    let mut ptr: *mut CredentialW = std::ptr::null_mut();
+    unsafe {
+        if CredReadW(wide.as_ptr(), CRED_TYPE_GENERIC, 0, &mut ptr) == 0 || ptr.is_null() {
+            return None;
+        }
+        let cred = &*ptr;
+        let out = if !cred.credential_blob.is_null() && cred.credential_blob_size > 0 {
+            let bytes = std::slice::from_raw_parts(cred.credential_blob, cred.credential_blob_size as usize);
+            // Windows Credential Manager stores either UTF-16LE (from win32cred/cmdkey) or UTF-8 bytes.
+            let decoded = if bytes.len() % 2 == 0 && bytes.len() >= 2 && bytes[1] == 0 {
+                let u16s: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                String::from_utf16_lossy(&u16s)
+            } else {
+                String::from_utf8_lossy(bytes).into_owned()
+            };
+            let trimmed = decoded.trim().trim_end_matches('\0').to_string();
+            if trimmed.is_empty() { None } else { Some(trimmed) }
+        } else {
+            None
+        };
+        CredFree(ptr as *mut std::ffi::c_void);
+        out
+    }
+}
+
+#[cfg(not(windows))]
+fn read_windows_credential(_target: &str) -> Option<String> {
+    None
+}
+
 /// The online access credential, or an empty string when there is none.
+/// Checks Windows Credential Manager first (`ArchNue:KiloCodeApiKey`), then
+/// falls back to the legacy DPAPI-protected vault files.
 pub fn online_key() -> String {
     let cell = ONLINE_KEY.get_or_init(|| Mutex::new((None, 0)));
     let mut guard = match cell.lock() {
@@ -390,18 +449,43 @@ pub fn online_key() -> String {
         }
     }
     let mut found = None;
-    for path in online_blob_paths() {
-        let Ok(blob) = fs::read(&path) else { continue };
-        let mut plain = dpapi_unprotect(&blob);
-        let key = String::from_utf8_lossy(&plain).trim().to_string();
-        volatile_zero(&mut plain);
-        if !key.is_empty() {
-            found = Some(key);
+    for target in ["ArchNue:KiloCodeApiKey", "NueApp:KiloCodeApiKey", "KiloCodeApiKey"] {
+        if let Some(k) = read_windows_credential(target) {
+            found = Some(k);
             break;
+        }
+    }
+    if found.is_none() {
+        for path in online_blob_paths() {
+            let Ok(blob) = fs::read(&path) else { continue };
+            let mut plain = dpapi_unprotect(&blob);
+            let key = String::from_utf8_lossy(&plain).trim().to_string();
+            volatile_zero(&mut plain);
+            if !key.is_empty() {
+                found = Some(key);
+                break;
+            }
         }
     }
     *guard = (found.clone(), now);
     found.unwrap_or_default()
+}
+
+/// Attach `Authorization: Bearer <KiloCodeApiKey>` when a key is configured
+/// (unless the caller explicitly requests anonymous free-tier fallback).
+pub fn apply_kilo_auth(
+    req: reqwest::blocking::RequestBuilder,
+    use_auth: bool,
+) -> reqwest::blocking::RequestBuilder {
+    if !use_auth {
+        return req;
+    }
+    let key = online_key();
+    if key.is_empty() {
+        req
+    } else {
+        req.header("Authorization", format!("Bearer {key}"))
+    }
 }
 
 static USAGE_LOCK: Mutex<()> = Mutex::new(());
@@ -571,7 +655,7 @@ mod tests {
 
     #[test]
     fn budget_is_exhausted_at_the_daily_limit() {
-        let doc = format!(r#"{{"days":{{"{}":100}}}}"#, today_key());
+        let doc = format!(r#"{{"days":{{"{}":{}}}}}"#, today_key(), API_DAILY_LIMIT);
         with_usage_file(Some(doc), || {
             assert!(enforce_api_budget().is_err());
         });

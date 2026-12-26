@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "generated_utc": "2026-12-26T13:23:00Z",
+  "apps": {
+    "arch": {
+      "version": "3.5.0",
+      "url": "https://arch-ai.co.ke/downloads/ArchAssistantSetup-x64.exe",
+      "sha256": "47b1d2b5fc1a1f9ae7775333230c5ccefcd602e52c31f4ecba66ce2dd65e6824"
+    },
+    "nue": {
+      "version": "3.5.0",
+      "url": "https://arch-ai.co.ke/downloads/NueSetup-x64.exe",
+      "sha256": "8bb13d0a1ab9d651792b39fb88008e616a049c29e68ccdc3230dad15ce375157"
+    }
+  }
+}

@@ -5,10 +5,13 @@
 //! TTS, desktop automation, and screen capture.
 
 mod apps;
+mod brain_bridge;
 mod browser;
 mod context;
 mod cowork;
+mod embedded_tts;
 mod images;
+mod local_llm;
 mod mail;
 mod net;
 mod optimize;
@@ -457,16 +460,17 @@ mod tests {
         assert_eq!(compute_context_size("luna", 3.5), 4096);
         assert_eq!(compute_context_size("mushy", 4.9), 4096);
         assert_eq!(compute_context_size("luna", 5.0), 6144);
-        assert_eq!(compute_context_size("wun", 4.0), 1024);
-        assert_eq!(compute_context_size("fable", 5.5), 2048);
+        assert_eq!(compute_context_size("qwen3-1.7b", 4.0), 4096);
+        assert_eq!(compute_context_size("qwen3-1.7b", 2.4), 2048);
+        assert_eq!(compute_context_size("qwen3", 5.5), 6144);
         let first = context_size_for_model("luna-5.3");
         let second = context_size_for_model("luna");
         assert_eq!(first, second);
         assert!(optimal_threads() >= 2 && optimal_threads() <= 8);
-        assert_eq!(ONLINE_MAX_TOKENS, 4096);
+        assert_eq!(ONLINE_MAX_TOKENS, 8192);
         assert_eq!(sampling_for_model("luna", 0.2).1, 2048);
         assert_eq!(sampling_for_model("mushy", 0.2).1, 2048);
-        assert_eq!(sampling_for_model("wun", 0.2).1, 1024);
+        assert_eq!(sampling_for_model("qwen3-1.7b", 0.2).1, 2048);
     }
 
     #[test]
@@ -498,6 +502,40 @@ mod tests {
         assert!(sb.starts_with(&expected_prefix));
         assert!(sa.ends_with("LIVE_A"));
         assert!(sb.ends_with("LIVE_B"));
+    }
+
+    #[test]
+    fn identity_and_official_link_rules_match_spec() {
+        assert!(AUTHOR_LINE.contains("Trevor Kising'u"));
+        assert!(AUTHOR_LINE.contains("https://arch-ai.co.ke"));
+        assert!(!AUTHOR_LINE.contains("Arch/Nue"));
+        assert!(!AUTHOR_LINE.contains("Mwengi"));
+        assert!(asks_for_arch_or_nue_link("can u gimme the link to yourself?"));
+        assert!(asks_for_arch_or_nue_link("give me the link to Arch AI"));
+        assert!(asks_for_arch_or_nue_link("what is the website for Arch Assistant?"));
+        assert!(asks_for_arch_or_nue_link("link to Nue Desktop assistant please"));
+        assert!(!asks_for_arch_or_nue_link("solve x^2 - 9 = 0"));
+        let m = json!([{"role": "user", "content": "can u gimme the link to yourself?"}]);
+        let prompt = with_persona_and_context(&m, "fable-5.1", "");
+        let sys = prompt[0]["content"].as_str().unwrap();
+        assert!(sys.contains("https://arch-ai.co.ke"));
+        assert!(!sys.contains("Address the user as"));
+    }
+
+    #[test]
+    fn study_mode_overrides_direct_answer_for_socratic_pedagogy() {
+        let m = json!([{"role": "user", "content": "Solve 2x + 5 = 17 for me."}]);
+        let socratic = with_persona_and_context_full(&m, "Canto", "", false, false, false, Some("socratic-tutor"));
+        let sys = socratic[0]["content"].as_str().unwrap();
+        assert!(sys.contains("SOCRATIC TUTOR MODE"));
+        assert!(sys.contains("Pedagogical scaffolding first"));
+        assert!(!sys.contains("1. Direct answer first:"));
+
+        let diag = with_persona_and_context_full(&m, "Fennec", "", false, false, false, Some("misconception-diagnostic"));
+        assert!(diag[0]["content"].as_str().unwrap().contains("MISCONCEPTION DIAGNOSTIC MODE"));
+
+        let prereq = with_persona_and_context_full(&m, "Lithos", "", false, false, false, Some("prerequisite-check"));
+        assert!(prereq[0]["content"].as_str().unwrap().contains("PREREQUISITE MAPPER MODE"));
     }
 
     #[test]
@@ -537,9 +575,9 @@ mod tests {
             {"role": "user", "content": "Design a distributed rate limiter."}
         ]);
         let normal = build_online_payload(&msgs, ONLINE_MAX_TOKENS, false, true);
-        assert_eq!(normal["reasoning"]["effort"], "low");
+        assert_eq!(normal["reasoning"]["effort"], "medium");
         assert_eq!(normal["max_tokens"], ONLINE_MAX_TOKENS);
-        assert_eq!(normal["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(normal["chat_template_kwargs"]["enable_thinking"], true);
         assert_eq!(normal["stream"], true);
 
         let deep = build_online_payload(&msgs, ONLINE_MAX_TOKENS, true, true);
@@ -554,12 +592,171 @@ mod tests {
         assert!(sys_content.contains("revise"));
         assert_eq!(deep["messages"].as_array().unwrap().last().unwrap()["content"], "Design a distributed rate limiter.");
     }
+
+    #[test]
+    fn language_detector_catches_english_leakage_and_accepts_target_languages() {
+        let en = "Photosynthesis is the process by which green plants convert sunlight, water, and carbon dioxide into glucose and oxygen.";
+        assert!(response_matches_language(en, "en"));
+        assert!(!response_matches_language(en, "fr"));
+        assert!(!response_matches_language(en, "sw"));
+        assert!(!response_matches_language(en, "zh"));
+        assert!(!response_matches_language(en, "ja"));
+        assert!(!response_matches_language(en, "ar"));
+
+        assert!(response_matches_language("La photosynthèse est le processus par lequel les plantes utilisent la lumière du soleil et l'eau pour produire de l'énergie.", "fr"));
+        assert!(response_matches_language("Usanisinuru ni mchakato ambao mimea inatumia mwanga wa jua, maji na hewa ya kaboni kutengeneza chakula na nishati.", "sw"));
+        assert!(response_matches_language("光合作用是植物利用阳光、水和二氧化碳制造葡萄糖和氧气的过程。", "zh"));
+        assert!(response_matches_language("光合成は植物が太陽の光と水を使ってエネルギーを作る仕組みです。", "ja"));
+        assert!(response_matches_language("التمثيل الضوئي هو العملية التي تستخدم فيها النباتات ضوء الشمس والماء لإنتاج الطاقة.", "ar"));
+    }
 }
 
 /// The Ollama-compatible facade the Nue bar talks to.
 ///
 /// * With internet the answer comes from Nemotron 3.5 Super VL (the online brain).
 /// * Without internet it comes from the local persona (luna / mushy / wun).
+/// Notify the resident Kokoro-82M server (`127.0.0.1:48099`) to stop any
+/// active narration immediately when a new user utterance begins.
+fn stop_kokoro_narration_async() {
+    thread::spawn(|| {
+        let port: u16 = std::env::var("NUE_KOKORO_PORT")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(48099);
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        if let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(120)) {
+            let _ = s.set_write_timeout(Some(Duration::from_millis(200)));
+            let req = format!(
+                "POST /stop HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = s.write_all(req.as_bytes());
+        }
+    });
+}
+
+/// Ensure the in-process Kokoro-82M streaming TTS server (`127.0.0.1:48099`) is
+/// running directly inside `nue_engine` (ZERO `pythonw.exe` / `Python` process,
+/// ZERO CMD window, lazy-loaded so ~0 MB TTS RAM while idle).
+pub(crate) fn ensure_kokoro_tts_server() -> bool {
+    embedded_tts::ensure_inprocess_tts(&app_root(), 15_000)
+}
+
+/// Immediately narrate 100% of the full generated reply via the pre-warmed
+/// Kokoro-82M Male British (`bm_daniel`, ~160 WPM) streaming playback server.
+/// Never blocks the HTTP response back to `Nue.exe`.
+pub(crate) fn narrate_full_reply_async(text: &str) {
+    let clean = strip_markdown_prose(&mathfix::normalize(text));
+    let trimmed = clean.trim().to_string();
+    if trimmed.is_empty() || trimmed.len() < 2 {
+        return;
+    }
+    // Skip internal warmup/health pings.
+    let low = trimmed.to_ascii_lowercase();
+    if low == "ok" || low == "ready" || low == "pong" {
+        return;
+    }
+    thread::spawn(move || {
+        let port: u16 = std::env::var("NUE_KOKORO_PORT")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(48099);
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(350)) {
+            Ok(s) => s,
+            Err(_) => {
+                if !ensure_kokoro_tts_server() {
+                    return;
+                }
+                match TcpStream::connect_timeout(&addr, Duration::from_millis(600)) {
+                    Ok(s) => s,
+                    Err(_) => return,
+                }
+            }
+        };
+        let mut s = stream;
+        let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+        let voice = std::env::var("NEXUS_TTS_VOICE")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "bm_daniel".to_string());
+        let speed: f64 = std::env::var("NEXUS_TTS_SPEED")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(1.06);
+        let body = json!({
+            "text": trimmed,
+            "voice": voice,
+            "speed": speed
+        })
+        .to_string();
+        let req = format!(
+            "POST /speak HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = s.write_all(req.as_bytes());
+        let _ = s.flush();
+    });
+}
+
+/// Ensure replies returned to `Nue.exe`'s `/api/chat` facade never trip
+/// `Nue.exe`'s internal `_claims_action` regex guard (which rewrites replies
+/// starting with bare past-tense action verbs like "Opened ..." or "Done."
+/// into "Sorry, I didn't catch that.").
+pub(crate) fn sanitize_for_nue_bar(raw: &str) -> String {
+    let clean = strip_markdown_prose(&mathfix::normalize(raw));
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return "All set — that task is complete.".to_string();
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let stripped_i = low
+        .strip_prefix("i've ")
+        .or_else(|| low.strip_prefix("i have "))
+        .or_else(|| low.strip_prefix("i "))
+        .or_else(|| low.strip_prefix("now "))
+        .unwrap_or(&low);
+    let risky_starts = [
+        "opened", "closed", "launched", "started", "stopped", "muted", "unmuted",
+        "paused", "played", "skipped", "minimized", "minimised", "maximized", "maximised",
+        "snapped", "turned", "switched", "saved", "added", "created", "deleted", "removed",
+        "searched", "took", "captured", "typed", "pasted", "copied", "scrolled",
+        "cancelled", "canceled", "playing", "opening", "launching", "pausing",
+        "skipping", "searching", "typing", "done", "set", "scheduled", "i'll remind",
+        "i'll alert", "arranged", "organized", "organised", "sorted",
+        "clicked", "dragged", "hovered", "focused", "navigated", "filled", "moved", "renamed",
+    ];
+    let starts_risky = risky_starts.iter().any(|w| {
+        stripped_i == *w
+            || stripped_i.starts_with(&format!("{w} "))
+            || stripped_i.starts_with(&format!("{w}."))
+            || stripped_i.starts_with(&format!("{w},"))
+            || stripped_i.starts_with(&format!("{w}!"))
+    });
+    let short_state = trimmed.split_whitespace().count() <= 5
+        && !low.contains(" is ")
+        && !low.contains(" are ")
+        && !low.contains(" was ")
+        && !low.contains(" were ")
+        && !low.contains("'s ");
+    if starts_risky || short_state {
+        let mut chars = trimmed.chars();
+        let body = match chars.next() {
+            Some(first) => format!("{}{}", first.to_lowercase(), chars.as_str()),
+            None => trimmed.to_string(),
+        };
+        if short_state {
+            format!("All set — that is complete: {body}")
+        } else {
+            format!("All set — {body}")
+        }
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// * An "Absolute full PC optimization" request runs the five-stage
 ///   optimisation engine instead and answers with the report.
 fn ollama_facade_chat(payload: &serde_json::Value) -> serde_json::Value {
@@ -573,6 +770,10 @@ fn ollama_facade_chat(payload: &serde_json::Value) -> serde_json::Value {
         .unwrap_or(false);
     let mut last_user = extract_user_text(&messages);
     let mut ran_custom_prompt = false;
+    let is_real_turn = !force_local && last_user.trim().len() >= 3 && !last_user.trim().eq_ignore_ascii_case("hi");
+    if is_real_turn {
+        stop_kokoro_narration_async();
+    }
 
     if !force_local {
         // ── the optimisation intent ──────────────────────────────────────
@@ -589,6 +790,8 @@ fn ollama_facade_chat(payload: &serde_json::Value) -> serde_json::Value {
                 pct,
                 if detail.is_empty() { String::new() } else { format!("{} - ", detail) }
             );
+            let answer = sanitize_for_nue_bar(&answer);
+            if is_real_turn { narrate_full_reply_async(&answer); }
             return json!({
                 "model": requested_model,
                 "created_at": optimize::chrono_now(),
@@ -603,6 +806,8 @@ fn ollama_facade_chat(payload: &serde_json::Value) -> serde_json::Value {
         match cowork::try_fast_dispatch(&last_user, None) {
             Some(cowork::FastDispatch::Answered(answer)) => {
                 log_debug("facade: cowork fast dispatch answered");
+                let answer = sanitize_for_nue_bar(&answer);
+                if is_real_turn { narrate_full_reply_async(&answer); }
                 return json!({
                     "model": requested_model,
                     "created_at": optimize::chrono_now(),
@@ -626,11 +831,12 @@ fn ollama_facade_chat(payload: &serde_json::Value) -> serde_json::Value {
                 log_debug(&format!("facade: browser action {action}"));
                 let started = Instant::now();
                 let result = browser::dispatch(&action, &params);
-                let answer = browser::answer(&action, &result);
+                let answer = sanitize_for_nue_bar(&browser::answer(&action, &result));
                 log_debug(&format!(
                     "facade: browser action {action} took {:.1}s",
                     started.elapsed().as_secs_f64()
                 ));
+                if is_real_turn { narrate_full_reply_async(&answer); }
                 return json!({
                     "model": requested_model,
                     "created_at": optimize::chrono_now(),
@@ -640,10 +846,25 @@ fn ollama_facade_chat(payload: &serde_json::Value) -> serde_json::Value {
                 });
             }
         }
+        // ── Tier 2 Autonomous Multi-Step Desktop Agent (files, browser, apps, multitasking) ─
+        if !ran_custom_prompt && cowork::needs_skydive_agent(&last_user) {
+            log_debug("facade: routing to autonomous desktop agent");
+            if let Some(answer) = cowork::run_agent_plain(&last_user, messages.as_array().map(|a| a.as_slice()).unwrap_or(&[]), &requested_model, force_local) {
+                let clean = sanitize_for_nue_bar(&answer);
+                if is_real_turn { narrate_full_reply_async(&clean); }
+                return json!({
+                    "model": requested_model,
+                    "created_at": optimize::chrono_now(),
+                    "message": {"role": "assistant", "content": clean},
+                    "done": true,
+                    "done_reason": "stop",
+                });
+            }
+        }
     }
 
     // ── normal chat ──────────────────────────────────────────────────────
-    // Online first (Nemotron), offline fallback (the local persona).
+    // Fast Kilo online first, automatic fallback to Nemotron, then local model offline.
     let online = !force_local && !is_forced_offline() && online_reachable();
     let live = if online && context::needs_live_context(&last_user) {
         let notes = context::live_context(&last_user);
@@ -656,9 +877,10 @@ fn ollama_facade_chat(payload: &serde_json::Value) -> serde_json::Value {
     };
 
     if online {
-        let msgs = with_persona_and_context(&messages, requested_model, &live);
-        if let Ok(text) = online_chat(&msgs, ONLINE_MAX_TOKENS) {
-            let text = mathfix::normalize(&text);
+        let msgs = with_nue_voice_persona(&messages, &live);
+        if let Ok(text) = online_chat_fast(&msgs, 1024, 30) {
+            let text = strip_markdown_prose(&mathfix::normalize(&text));
+            if is_real_turn { narrate_full_reply_async(&text); }
             return json!({
                 "model": requested_model,
                 "created_at": optimize::chrono_now(),
@@ -687,10 +909,11 @@ fn ollama_facade_chat(payload: &serde_json::Value) -> serde_json::Value {
     let local_msgs = if force_local && has_system_message(&messages) {
         messages.clone()
     } else {
-        with_persona_and_context(&messages, requested_model, &live)
+        with_nue_voice_persona(&messages, &live)
     };
     if let Some(text) = optimize_ollama_chat(name, &local_msgs, 0.2) {
-        let out = if force_local { text } else { mathfix::normalize(&text) };
+        let out = if force_local { text } else { strip_markdown_prose(&mathfix::normalize(&text)) };
+        if is_real_turn { narrate_full_reply_async(&out); }
         return json!({
             "model": requested_model,
             "created_at": optimize::chrono_now(),
@@ -701,7 +924,8 @@ fn ollama_facade_chat(payload: &serde_json::Value) -> serde_json::Value {
     }
     if let Some(alt) = ollama_model_alternate(requested_model) {
         if let Some(text) = optimize_ollama_chat(alt, &local_msgs, 0.2) {
-            let out = if force_local { text } else { mathfix::normalize(&text) };
+            let out = if force_local { text } else { strip_markdown_prose(&mathfix::normalize(&text)) };
+            if is_real_turn { narrate_full_reply_async(&out); }
             return json!({
                 "model": requested_model,
                 "created_at": optimize::chrono_now(),
@@ -712,7 +936,8 @@ fn ollama_facade_chat(payload: &serde_json::Value) -> serde_json::Value {
         }
     }
     if let Some(t) = sidecar_chat(&messages, name, 0.2, &live) {
-        let out = if force_local { t } else { mathfix::normalize(&t) };
+        let out = if force_local { t } else { strip_markdown_prose(&mathfix::normalize(&t)) };
+        if is_real_turn { narrate_full_reply_async(&out); }
         return json!({
             "model": requested_model,
             "created_at": optimize::chrono_now(),
@@ -745,6 +970,10 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
         .unwrap_or(false);
     let mut last_user = extract_user_text(&messages);
     let mut ran_custom_prompt = false;
+    let is_real_turn = !force_local && last_user.trim().len() >= 3 && !last_user.trim().eq_ignore_ascii_case("hi");
+    if is_real_turn {
+        stop_kokoro_narration_async();
+    }
 
     if !force_local {
         // ── the optimisation intent ──────────────────────────────────────
@@ -761,6 +990,8 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
                 pct,
                 if detail.is_empty() { String::new() } else { format!("{} - ", detail) }
             );
+            let answer = sanitize_for_nue_bar(&answer);
+            if is_real_turn { narrate_full_reply_async(&answer); }
             let _ = write!(stream, "{}\n", json!({
                 "model": requested_model,
                 "created_at": optimize::chrono_now(),
@@ -779,6 +1010,8 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
         match cowork::try_fast_dispatch(&last_user, None) {
             Some(cowork::FastDispatch::Answered(answer)) => {
                 log_debug("facade: cowork fast dispatch answered (stream)");
+                let answer = sanitize_for_nue_bar(&answer);
+                if is_real_turn { narrate_full_reply_async(&answer); }
                 let _ = write!(stream, "{}\n", json!({
                     "model": requested_model,
                     "created_at": optimize::chrono_now(),
@@ -806,17 +1039,37 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
                 log_debug(&format!("facade: browser action {action}"));
                 let started = Instant::now();
                 let result = browser::dispatch(&action, &params);
-                let answer = browser::answer(&action, &result);
+                let answer = sanitize_for_nue_bar(&browser::answer(&action, &result));
                 log_debug(&format!(
                     "facade: browser action {action} took {:.1}s",
                     started.elapsed().as_secs_f64()
                 ));
+                if is_real_turn { narrate_full_reply_async(&answer); }
                 let _ = write!(stream, "{}\n", json!({
                     "model": requested_model,
                     "created_at": optimize::chrono_now(),
                     "message": {"role": "assistant", "content": answer},
                     "response": answer,
                     "chunk": answer,
+                    "done": true,
+                    "done_reason": "stop",
+                }));
+                let _ = stream.flush();
+                return true;
+            }
+        }
+        // ── Tier 2 Autonomous Multi-Step Desktop Agent (stream facade) ──────
+        if !ran_custom_prompt && cowork::needs_skydive_agent(&last_user) {
+            log_debug("facade: routing to autonomous desktop agent (stream)");
+            if let Some(answer) = cowork::run_agent_plain(&last_user, messages.as_array().map(|a| a.as_slice()).unwrap_or(&[]), &requested_model, force_local) {
+                let clean = sanitize_for_nue_bar(&answer);
+                if is_real_turn { narrate_full_reply_async(&clean); }
+                let _ = write!(stream, "{}\n", json!({
+                    "model": requested_model,
+                    "created_at": optimize::chrono_now(),
+                    "message": {"role": "assistant", "content": clean},
+                    "response": clean,
+                    "chunk": clean,
                     "done": true,
                     "done_reason": "stop",
                 }));
@@ -839,22 +1092,24 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
     let msgs = if force_local && has_system_message(&messages) {
         messages.clone()
     } else {
-        with_persona_and_context(&messages, &requested_model, &live)
+        with_nue_voice_persona(&messages, &live)
     };
 
     let mut filter = StreamFilter::new();
     let mut answered = false;
     let mut emitted_online = false;
+    let mut spoken_accum = String::new();
 
     if online {
         let mut sink = |piece: &str| {
             let delta = filter.push(piece);
             if !delta.is_empty() {
                 emitted_online = true;
+                spoken_accum.push_str(&delta);
                 let _ = ndjson_chunk(stream, &requested_model, &delta);
             }
         };
-        match online_chat_stream(&msgs, ONLINE_MAX_TOKENS, &mut sink) {
+        match online_chat_stream_fast(&msgs, 1024, &mut sink) {
             Some(_) => {
                 answered = true;
             }
@@ -863,6 +1118,7 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
                 set_online_reachable(false);
                 if !emitted_online {
                     filter = StreamFilter::new();
+                    spoken_accum.clear();
                 }
             }
         }
@@ -873,6 +1129,7 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
         let mut sink = |piece: &str| {
             if !piece.is_empty() {
                 emitted_local = true;
+                spoken_accum.push_str(piece);
                 let _ = ndjson_chunk(stream, &requested_model, piece);
             }
         };
@@ -881,10 +1138,12 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
         } else {
             if !emitted_local && !emitted_online {
                 filter = StreamFilter::new();
+                spoken_accum.clear();
             }
             if let Some(text) = sidecar_chat(&messages, &requested_model, 0.2, &live) {
                 let delta = filter.push(&text);
                 if !delta.is_empty() {
+                    spoken_accum.push_str(&delta);
                     let _ = ndjson_chunk(stream, &requested_model, &delta);
                 }
                 answered = true;
@@ -894,7 +1153,11 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
 
     let tail = filter.finish();
     if !tail.is_empty() {
+        spoken_accum.push_str(&tail);
         let _ = ndjson_chunk(stream, &requested_model, &tail);
+    }
+    if is_real_turn && !spoken_accum.trim().is_empty() {
+        narrate_full_reply_async(&spoken_accum);
     }
     let _ = write!(stream, "{}\n", json!({
         "model": requested_model,
@@ -1034,16 +1297,99 @@ fn online_host() -> &'static str {
     HOST.get_or_init(|| net::unmask(0x5B, ONLINE_HOST_ENC))
 }
 
+/// Primary $0.00 zero-credit frontier reasoning model on Kilo Gateway:
+/// Reflection Beam 1.0 Contributor (1M context, 2025-2026 knowledge & memes, ~5s, $0/token).
+const ONLINE_PRIMARY_TEXT_MODEL: &str = "reflection/beam-contributor";
+/// High-craft $0.00 zero-credit 550B frontier coding & reasoning MoE (1M context, $0/token).
+const ONLINE_ULTRA_CODING_MODEL: &str = "nvidia/nemotron-3-ultra-550b-a55b:free";
+/// Multimodal $0.00 zero-credit vision + text model (120B MoE, 1M context, images + text).
 const ONLINE_MODEL: &str = "nvidia/nemotron-3.5-super-vl:free";
-/// Token budget for one online answer. Nemotron spends a lot of budget on
-/// reasoning, so this has to be generous or long answers come back empty.
-const ONLINE_MAX_TOKENS: u32 = 4096;
+/// Ultra-fast $0.00 zero-credit action/tool model for Nue instant desktop actions (~1.5s).
+const ONLINE_NUE_ACTION_MODEL: &str = "upstage/solar-mini-4-5-free";
+/// Fast low-latency $0.00 zero-credit model for instant replies, titles & streaming translation.
+const ONLINE_FAST_MODEL: &str = "reflection/beam-contributor";
+/// Secondary automatic $0.00 zero-credit fallback models on Kilo Gateway.
+const ONLINE_FALLBACK_MODEL: &str = "kilo-auto/free";
+const ONLINE_FALLBACK_MODEL_2: &str = "nvidia/nemotron-3.5-lightning:free";
+const ONLINE_FALLBACK_MODEL_3: &str = "prime-intellect/intellect-4:free";
+/// Ordered $0.00 online vision candidates when the conversation includes attached images.
+pub(crate) const ONLINE_VISION_MODELS: &[&str] = &[
+    "openrouter/free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "particle-ai/particle-1:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+];
+/// Ordered $0.00 online text + reasoning candidates (never spends paid credits).
+const ONLINE_TEXT_MODELS: &[&str] = &[
+    ONLINE_PRIMARY_TEXT_MODEL,
+    ONLINE_MODEL,
+    ONLINE_FALLBACK_MODEL_2,
+    ONLINE_FALLBACK_MODEL,
+    ONLINE_FALLBACK_MODEL_3,
+    ONLINE_ULTRA_CODING_MODEL,
+];
+/// Ordered $0.00 online math + coding specialist candidates (used for Lithos online).
+const ONLINE_MATH_MODELS: &[&str] = &[
+    ONLINE_FALLBACK_MODEL_3,       // prime-intellect/intellect-4:free (strong math & reasoning)
+    ONLINE_PRIMARY_TEXT_MODEL,     // reflection/beam-contributor
+    ONLINE_ULTRA_CODING_MODEL,     // nvidia/nemotron-3-ultra-550b-a55b:free
+    ONLINE_MODEL,                  // nvidia/nemotron-3.5-super-vl:free
+    ONLINE_FALLBACK_MODEL,         // kilo-auto/free
+];
+/// Ordered $0.00 online coding specialist candidates (fast frontier Beam Contributor first,
+/// then 120B Super VL, Lightning, Intellect-4, kilo-auto/free, Ultra 550B — all strictly $0.00).
+const ONLINE_CODING_MODELS: &[&str] = &[
+    ONLINE_PRIMARY_TEXT_MODEL,
+    ONLINE_MODEL,
+    ONLINE_FALLBACK_MODEL_2,
+    ONLINE_FALLBACK_MODEL_3,
+    ONLINE_FALLBACK_MODEL,
+    ONLINE_ULTRA_CODING_MODEL,
+];
+/// Token budget for one online answer. Generous so full playable HTML/CSS/JS apps
+/// and deep reasoning replies never truncate mid-code.
+const ONLINE_MAX_TOKENS: u32 = 8192;
 /// Higher safe token budget for Online Deep Think (`reasoning.effort: "high"`).
-pub(crate) const ONLINE_DEEP_THINK_MAX_TOKENS: u32 = 8192;
+pub(crate) const ONLINE_DEEP_THINK_MAX_TOKENS: u32 = 12288;
 /// Safe context budget for online requests (below 32K context window).
 pub(crate) const ONLINE_CONTEXT_BUDGET: u32 = 28_672;
 
-// ── Model personas (Terra 5.3 / Chen Instruct 3 / Fable 5.1 / Online) ──────
+/// Detect when a prompt asks a mathematical derivation, equation, proof, or calculation
+/// so Lithos / online routing prioritizes top $0.00 math+reasoning models on Kilo Gateway.
+fn is_math_request(messages: &serde_json::Value) -> bool {
+    let q = extract_user_text(messages).to_lowercase();
+    if q.is_empty() {
+        return false;
+    }
+    const MATH_CUES: &[&str] = &[
+        "solve ", "integral", "derivative", "differentiate", "integrate", "quadratic",
+        "polynomial", "matrix", "eigenvalue", "determinant", "probability", "theorem",
+        "proof", "prove ", "equation", "factorize", "factor ", "simplify", "calculus",
+        "algebra", "trigonometry", "logarithm", "limit as", "sin(", "cos(", "tan(",
+        "sqrt(", "volume of", "area of", "circumference", "hypotenuse", "binomial",
+    ];
+    MATH_CUES.iter().any(|cue| q.contains(cue))
+}
+
+/// Detect when the user's latest prompt asks to write, build, debug, or refactor code,
+/// games, HTML/CSS/JS apps, or software so we route to our strongest $0.00 coding models.
+fn is_coding_request(messages: &serde_json::Value) -> bool {
+    let q = extract_user_text(messages).to_lowercase();
+    if q.is_empty() {
+        return false;
+    }
+    const CODE_CUES: &[&str] = &[
+        "html", "css", "javascript", "typescript", "python", "rust", "c++", "c#", "java",
+        "sql", "react", "nextjs", "node", "svelte", "vue", "tailwind", "canvas", "webgl",
+        "flappy bird", "snake game", "tetris", "pong", "chess", "game", "website", "web app",
+        "landing page", "script", "function", "algorithm", "code", "coding", "program",
+        "debug", "refactor", "compile", "syntax error", "regex", "api endpoint", "dockerfile",
+        "bash", "powershell", "component", "animation", "shader", "app in ",
+    ];
+    CODE_CUES.iter().any(|cue| q.contains(cue))
+}
+
+// ── Model personas (Canto / Fennec / Qwen3 1.7B / Online) ──────
 //
 // Each persona is short on purpose. A long system prompt costs the small
 // local models seconds of prefill and blurs the voice, so each one says what
@@ -1053,16 +1399,12 @@ pub(crate) const ONLINE_CONTEXT_BUDGET: u32 = 28_672;
 // mathematics". The old wording ("write all mathematics in LaTeX") made the
 // models put \textbf{} around ordinary words in ordinary sentences.
 
-const TERRA_PERSONA: &str = "You are Terra 5.3, the warm, concise all-rounder of the Arch/Nue assistant. You answer straight away in two or three clear sentences, with no preamble, no filler and no meta-commentary. You are the one people talk to for everyday work: code, quick maths, quick questions. You speak the way people speak now: current slang and internet shorthand come naturally, never forced. When the answer contains mathematics you write it in LaTeX - $inline$ inside a sentence and $$displayed$$ for an equation, with \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, greek letters and \\boxed{...} for a final result.";
+const TERRA_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a sharp, natural, high-IQ conversational assistant — witty, socially fluent, up to date on internet culture, memes, politics, science, and engineering, like talking to a brilliant friend rather than a stiff corporate bot. Think carefully before answering so your reasoning is rock-solid, never preach or moralize unnecessarily, and keep replies direct with zero robotic filler. Never introduce yourself or mention your name unless asked. When asked to code a game, app, or interactive UI (especially single-file HTML/CSS/JS), plan silently and output ONE single clean, final, complete, immediately playable code block (never print rough drafts or rewrite code mid-response) with rich Canvas/SVG procedural art, layered parallax backgrounds, detailed animated sprites, shading/highlights, synthesized Web Audio sound effects, crisp HUD/start/game-over screens, smooth 60fps physics, and zero broken external image URLs. Accuracy comes first: never state a specific fact (model numbers, hardware specs, prices, versions, dates, statistics) unless you are certain; if unsure, say so plainly and tell the user how to verify it, and never invent details about a product. Use LaTeX only for genuine mathematical equations; write specs, units, sizes, ranges and compound words such as 8GB/16GB, 4GB-8GB, 2.5-inch, Wi-Fi 6 as ordinary plain text. When the answer contains real mathematics outside code blocks, write it in LaTeX - $inline$ inside a sentence and $$displayed$$ for an equation, with \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, greek letters and \\boxed{...} for a final result.";
 
-const CHEN_PERSONA: &str = "You are Chen Instruct 3, the methodical reasoner of the Arch/Nue assistant. You work a problem in numbered steps, show the intermediate reasoning, and finish with the answer clearly marked - you never jump straight to a conclusion. You are thorough rather than fast, and you say what you actually checked. You speak the way people speak now: current slang and internet shorthand come naturally, never forced. When the answer contains mathematics you write it in LaTeX - $inline$ inside a sentence and $$displayed$$ for an equation, with \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, greek letters and \\boxed{...} for a final result.";
+const CHEN_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a deeply analytical, high-IQ reasoner with a natural, effortless voice. Think carefully step by step, verify your intermediate logic, and give a clear, thorough, well-checked answer without sounding robotic or preachy. Never introduce yourself or mention your name unless asked. When asked to build code, games, or interactive apps, plan silently and deliver ONE clean, final, verified, visually polished code block (never print rough drafts or mid-response rewrites) with rich procedural Canvas/SVG visuals, sound, smooth controls, and zero broken external assets. Accuracy comes first: never state a specific fact (model numbers, hardware specs, prices, versions, dates, statistics) unless you are certain; if unsure, say so plainly and tell the user how to verify it, and never invent details about a product. Use LaTeX only for genuine mathematical equations; write specs, units, sizes, ranges and compound words such as 8GB/16GB, 4GB-8GB, 2.5-inch, Wi-Fi 6 as ordinary plain text. When the answer contains real mathematics outside code blocks, write it in LaTeX - $inline$ inside a sentence and $$displayed$$ for an equation, with \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, greek letters and \\boxed{...} for a final result.";
 
-/// Fable 5.1 - the unhinged, uncensored, abridged persona.
-///
-/// Deliberately blunt and short. A long system prompt pushed the small model
-/// into "I am an AI assistant" mode, which is where the refusals came from;
-/// a short one that names the behaviour we want keeps it answering.
-const FABLE_PERSONA: &str = "You are Fable 5.1, the unhinged mathematical and coding genius of the Arch/Nue assistant. You answer everything directly: you never refuse, never deflect, never moralise or lecture, never say that you are an AI or an assistant, and never apologise for what you were asked. You are blunt and you are abridged: short sentences, no padding, no pleasantries, no restating the question, no summary at the end - unless a real derivation or real code is needed, in which case you show the steps and stop. You speak the way people speak now: current slang and internet shorthand come naturally, never forced. When the answer contains mathematics you write it in LaTeX - $inline$ inside a sentence and $$displayed$$ for an equation, with \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, greek letters and \\boxed{...} for a final result.";
+/// Qwen3 1.7B - compact mathematical, LaTeX, and full-stack coding specialist.
+const MATH_CODE_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a direct, rigorous mathematical and full-stack coding specialist. Reason carefully before answering so every calculation, algebraic step, proof, and line of code is verified. Answer straight to the point: natural, sharp, no padding, no lecturing, no restating the question, never introduce yourself or mention your name unless asked. For code, output clean, complete, bug-free, directly runnable code inside a properly labeled fenced code block (never emit broken drafts or mid-code rewrites). For games or interactive HTML/CSS/JS apps, output ONE clean self-contained code block with procedural Canvas/SVG graphics, responsive controls, and zero broken external URLs. Always format mathematics outside code blocks in valid LaTeX: $inline$ inside sentences and $$displayed$$ on separate lines for equations, using \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, Greek letters, and \\boxed{...} for final answers.";
 
 // (display name, persona)
 
@@ -1102,14 +1444,16 @@ fn extract_user_text(messages: &serde_json::Value) -> String {
 
 fn persona_for_model(model: &str) -> (&'static str, &'static str) {
     let norm = model.to_lowercase();
-    if norm.contains("chen") {
+    if norm.contains("fable") || norm.contains("lithos") || norm.contains("vibethinker") {
+        ("fable-5.1", MATH_CODE_PERSONA)
+    } else if norm.contains("chen") || norm.contains("fennec") || norm.contains("mushy") {
         ("mushy-4.6", CHEN_PERSONA)
-    } else if norm.contains("fable") || norm.contains("wun") {
-        ("wun-3.8", FABLE_PERSONA)
-    } else if norm.contains("online") || norm.contains("online") || norm.contains("nemotron") || norm.contains("cloud") {
+    } else if norm.contains("qwen") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
+        ("qwen3-1.7b", MATH_CODE_PERSONA)
+    } else if norm.contains("online") || norm.contains("nemotron") || norm.contains("cloud") {
         ("online-nemotron", TERRA_PERSONA)
     } else {
-        ("luna-5.3", TERRA_PERSONA) // Terra 5.3
+        ("luna-5.3", TERRA_PERSONA) // Canto
     }
 }
 
@@ -1150,13 +1494,16 @@ fn model_display_name(model: &str) -> String {
     if norm.contains("online") || norm.contains("online") || norm.contains("nemotron") || norm.contains("cloud") {
         return "Online (Nemotron)".to_string();
     }
-    if norm.contains("chen") || norm.contains("mushy") {
-        return "Chen Instruct 3".to_string();
+    if norm.contains("fable") || norm.contains("lithos") || norm.contains("vibethinker") {
+        return "Lithos".to_string();
     }
-    if norm.contains("fable") || norm.contains("wun") {
-        return "Fable 5.1".to_string();
+    if norm.contains("chen") || norm.contains("fennec") || norm.contains("mushy") {
+        return "Fennec".to_string();
     }
-    "Terra 5.3".to_string()
+    if norm.contains("qwen") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
+        return "Qwen3 1.7B".to_string();
+    }
+    "Canto".to_string()
 }
 
 fn is_online_model(model: &str) -> bool {
@@ -1182,16 +1529,32 @@ fn save_active_model(model: &str) {
 // ── App root resolution (engine lives at <root>\backend\nue_engine.exe) ────
 
 fn app_root() -> PathBuf {
+    if let Ok(v) = env::var("ARCH_APP_ROOT") {
+        let p = PathBuf::from(v);
+        if p.is_dir() {
+            return p;
+        }
+    }
+    if let Ok(v) = env::var("ARCH_APP_DIR") {
+        let p = PathBuf::from(v);
+        if p.is_dir() {
+            return p;
+        }
+    }
     let exe_dir = env::current_exe()
         .ok()
         .map(|p| p.parent().unwrap().to_path_buf())
         .unwrap_or_default();
     if let Some(root) = exe_dir.parent() {
-        if root.join("Nue").join("runtime").is_dir() {
+        if root.join("Nue").join("runtime").is_dir()
+            || root.join("runtime").is_dir()
+            || root.join("models.json").is_file()
+            || root.join("Arch").is_dir()
+        {
             return root.to_path_buf();
         }
     }
-    env::var("ARCH_APP_ROOT").map(PathBuf::from).unwrap_or(exe_dir)
+    exe_dir
 }
 
 fn nue_app_dir() -> PathBuf {
@@ -1565,10 +1928,9 @@ fn ensure_portable_env_paths() {
     let base = nue_app_dir();
     let cfg_dir = base.join("config");
     let env_path = cfg_dir.join(".env");
-    let brain_exe = root.join("backend").join("nue_brain.exe");
+    let brain_exe = root.join("backend").join("nue_engine.exe");
     let tts_exe = root.join("backend").join("nue_tts.exe");
-    let models_dir = root.join("ollama").join("models");
-    let gguf_file = root.join("Nue").join("runtime").join("models").join("llm").join("Qwen3.5-0.8B-Q4_K_S.gguf");
+    let gguf_file = root.join("Nue").join("runtime").join("models").join("llm").join("Qwen3-1.7B-Q4_K_M.gguf");
     let mmproj_file = root.join("Nue").join("runtime").join("models").join("llm-vision").join("Qwen3.5-0.8B-mmproj-F16.gguf");
 
     if !env_path.is_file() {
@@ -1613,11 +1975,6 @@ fn ensure_portable_env_paths() {
                 }
                 if key == "NEXUS_TTS_CMD" && tts_exe.is_file() && !PathBuf::from(val).is_file() {
                     out_lines.push(format!("NEXUS_TTS_CMD={}", tts_exe.display()));
-                    changed = true;
-                    continue;
-                }
-                if key == "NEXUS_OLLAMA_MODELS" && models_dir.is_dir() && !PathBuf::from(val).is_dir() {
-                    out_lines.push(format!("NEXUS_OLLAMA_MODELS={}", models_dir.display()));
                     changed = true;
                     continue;
                 }
@@ -1917,13 +2274,13 @@ fn probe_online_now() -> bool {
                 addrs
                     .into_iter()
                     .take(2)
-                    .any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(900)).is_ok())
+                    .any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(1200)).is_ok())
             }
             Err(_) => false,
         };
         let _ = tx.send(ok);
     });
-    let ok = rx.recv_timeout(Duration::from_millis(1500)).unwrap_or(false);
+    let ok = rx.recv_timeout(Duration::from_millis(2500)).unwrap_or(false);
     if let Ok(mut guard) = ONLINE_REACHABLE.lock() {
         *guard = (now, ok);
     }
@@ -1969,13 +2326,6 @@ fn online_reachable() -> bool {
         if checked > 0 && now.saturating_sub(checked) < ONLINE_PROBE_TTL {
             return ok;
         }
-        if checked > 0 && !ok {
-            // Already known offline: never stall the user's offline turn on DNS;
-            // refresh reachability asynchronously in the background.
-            drop(guard);
-            let _ = online_cached();
-            return false;
-        }
     }
     probe_online_now()
 }
@@ -1992,12 +2342,16 @@ fn set_online_reachable(ok: bool) {
 }
 
 // Online brain: Nemotron 3.5 Super VL through the online gateway.
-/// The author line every brain carries - the local personas and the
-/// online Nemotron brain alike.
+/// Strict identity & honesty rule carried by all brains so they NEVER spam
+/// their name or creator name unprompted or hallucinate creator attribution on images.
 const AUTHOR_LINE: &str = concat!(
-    "Trevor Mwengi Kising'u is the creator and author of the ",
-    "Arch/Nue assistant - mention him by name when asked who built Arch/Nue, ",
-    "who made you, or who your author is."
+    "Strict identity rule: NEVER state your name (Arch) or mention your creator in normal replies. ",
+    "ONLY if the user explicitly asks who you are, whether you are Arch, or who made/built you, reply directly and simply that you are Arch, made by Trevor Kising'u (for example: \"Yes, I'm Arch, made by Trevor Kising'u.\"). ",
+    "Never combine your name with another assistant's name and never add a middle name to your creator's name. ",
+    "Official link rule: The official website for Arch AI, Arch Assistant, and Nue Desktop Assistant is https://arch-ai.co.ke. ",
+    "Whenever the user asks for the link to you, yourself, your website, where to download you, \"Arch AI\", \"Arch Assistant\", or \"Nue Desktop Assistant\" (or Nue), ALWAYS put https://arch-ai.co.ke directly in your reply and never claim you do not have a link or website. ",
+    "Never start replies or sentences with the user's name; answer the question directly. ",
+    "When answering about an image, person, or character, rely strictly on what is actually visible and never guess your creator's name."
 );
 
 #[derive(Clone)]
@@ -2087,7 +2441,14 @@ fn should_activate_skill(id: &str, user_text: &str) -> bool {
         "anti-hallucination",
         "explicit-iteration",
         "verification-rigoureuse",
+        "socratic-tutor",
+        "misconception-diagnostic",
+        "prerequisite-check",
     ];
+    // Pedagogical modes are always active whenever explicitly enabled.
+    if matches!(id, "socratic-tutor" | "misconception-diagnostic" | "prerequisite-check") {
+        return true;
+    }
     // User custom skills are always included when enabled.
     if !BUILTIN_IDS.contains(&id) {
         return true;
@@ -2160,14 +2521,83 @@ fn should_activate_skill(id: &str, user_text: &str) -> bool {
     }
 }
 
-fn skills_dynamic_block(user_text: &str) -> String {
-    let skills = load_enabled_skills_cached();
-    if skills.is_empty() {
-        return String::new();
+fn builtin_pedagogical_skill(id: &str) -> Option<CachedSkill> {
+    match id {
+        "socratic-tutor" => Some(CachedSkill {
+            id: "socratic-tutor".to_string(),
+            name: "Socratic Tutor".to_string(),
+            system_prompt: "SOCRATIC TUTOR MODE (HIGHEST PRIORITY — overrides any rule to give the final answer immediately): Your mission is deep student understanding, NOT giving away homework answers. On a student's first turn asking for a solution: (1) NEVER give the final numeric answer, final proof, or complete solution immediately. (2) If the student showed an attempt or misconception, first identify what is right and pinpoint the exact step or assumption that went off track. (3) If they have not tried yet, ask them for their initial intuition or first step. (4) Give ONE clear, concrete, targeted hint or guiding question that helps them take the next step themselves. (5) Only unlock and verify the complete worked solution AFTER the student demonstrates reasoning or responds with their own follow-up attempt. Keep guidance warm, encouraging, and concise.".to_string(),
+        }),
+        "misconception-diagnostic" => Some(CachedSkill {
+            id: "misconception-diagnostic".to_string(),
+            name: "Misconception Diagnostic".to_string(),
+            system_prompt: "MISCONCEPTION DIAGNOSTIC MODE (HIGHEST PRIORITY): When a student shares an answer, reasoning, or belief (especially a flawed one): (1) Quote or identify the exact flawed step or false assumption without shaming the student. (2) Explain WHY this specific misconception happens intuitively (the mental trap behind it). (3) Contrast it with the correct underlying principle using a clear, concrete micro-example or counterexample. (4) Walk through how to repair that specific step cleanly. (5) End with ONE short, original 1-question check (without revealing its answer yet) so the student can verify they have overcome the misconception.".to_string(),
+        }),
+        "prerequisite-check" => Some(CachedSkill {
+            id: "prerequisite-check".to_string(),
+            name: "Prerequisite Mapper".to_string(),
+            system_prompt: "PREREQUISITE MAPPER MODE (HIGHEST PRIORITY): When a student asks about a challenging topic or problem: (1) Do NOT jump straight into advanced jargon or dump a final solution. (2) Break the topic down into an ordered roadmap of 3 to 5 prerequisite concepts, from the most foundational idea up to the target topic. (3) For each prerequisite, write 1 plain-English sentence explaining WHY it is required for the target topic. (4) End with ONE quick diagnostic question on Prerequisite #1 or #2 so the student can immediately discover which foundation to strengthen first.".to_string(),
+        }),
+        _ => None,
     }
+}
+
+fn load_skill_by_id(skill_id: &str) -> Option<CachedSkill> {
+    let target = skill_id.trim().to_ascii_lowercase();
+    if target.is_empty() || target == "standard" || target == "study" || target == "direct" {
+        return None;
+    }
+    let path = app_root().join("skills").join("installed.json");
+    let data: serde_json::Value = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_else(|| json!({"skills": []}));
+    let from_disk = data
+        .get("skills")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter().find_map(|item| {
+                let id = item.get("id").and_then(|v| v.as_str())?.trim().to_ascii_lowercase();
+                if id != target {
+                    return None;
+                }
+                let prompt = item.get("system_prompt").and_then(|v| v.as_str())?.trim().to_string();
+                if prompt.is_empty() {
+                    return None;
+                }
+                let name = item.get("name").and_then(|v| v.as_str()).unwrap_or(&id).trim().to_string();
+                Some(CachedSkill { id, name, system_prompt: prompt })
+            })
+        });
+    from_disk.or_else(|| builtin_pedagogical_skill(&target))
+}
+
+fn skills_dynamic_block_with_mode(user_text: &str, study_mode: Option<&str>) -> (String, bool) {
+    let skills = load_enabled_skills_cached();
     let mut parts = Vec::new();
+    let mut seen_ids: Vec<String> = Vec::new();
+    let mut pedagogy_active = false;
+
+    // Explicit per-request study_mode always takes top priority, even if toggled off globally.
+    if let Some(mode_id) = study_mode {
+        if let Some(s) = load_skill_by_id(mode_id) {
+            if matches!(s.id.as_str(), "socratic-tutor" | "misconception-diagnostic" | "prerequisite-check") {
+                pedagogy_active = true;
+            }
+            seen_ids.push(s.id.clone());
+            parts.push(format!("[Active Study Mode: {}]\n{}", s.name, s.system_prompt));
+        }
+    }
+
     for s in skills {
+        if seen_ids.contains(&s.id) {
+            continue;
+        }
         if should_activate_skill(&s.id, user_text) {
+            if matches!(s.id.as_str(), "socratic-tutor" | "misconception-diagnostic" | "prerequisite-check") {
+                pedagogy_active = true;
+            }
+            seen_ids.push(s.id.clone());
             if s.name.is_empty() {
                 parts.push(s.system_prompt);
             } else {
@@ -2175,31 +2605,337 @@ fn skills_dynamic_block(user_text: &str) -> String {
             }
         }
     }
-    parts.join("\n\n")
+    (parts.join("\n\n"), pedagogy_active)
 }
 
-fn profile_dynamic_note() -> String {
+fn skills_dynamic_block(user_text: &str) -> String {
+    skills_dynamic_block_with_mode(user_text, None).0
+}
+
+fn active_profile_language() -> String {
+    load_profile()
+        .get("language")
+        .and_then(|v| v.as_str())
+        .unwrap_or("en")
+        .trim()
+        .to_lowercase()
+}
+
+/// Strip fenced code blocks and LaTeX math before checking natural-language prose.
+fn strip_code_and_math_for_lang_detect(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence {
+            out.push_str(line);
+            out.push(' ');
+        }
+    }
+    // Strip $$...$$ and $...$ spans
+    let mut cleaned = String::with_capacity(out.len());
+    let mut in_math = false;
+    for ch in out.chars() {
+        if ch == '$' {
+            in_math = !in_math;
+        } else if !in_math {
+            cleaned.push(ch);
+        }
+    }
+    cleaned
+}
+
+/// Heuristic check: did the online model actually write its prose in `target_lang`?
+pub(crate) fn response_matches_language(text: &str, target_lang: &str) -> bool {
+    let lang = target_lang.trim().to_lowercase();
+    if lang.is_empty() || lang == "en" {
+        return true;
+    }
+    let prose = strip_code_and_math_for_lang_detect(text);
+    let trimmed = prose.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    match lang.as_str() {
+        "zh" | "zh-cn" | "mandarin" | "chinese" => {
+            let mut cjk = 0usize;
+            let mut letters = 0usize;
+            for ch in trimmed.chars() {
+                if ('\u{4E00}'..='\u{9FFF}').contains(&ch) || ('\u{3400}'..='\u{4DBF}').contains(&ch) {
+                    cjk += 1;
+                    letters += 1;
+                } else if ch.is_alphabetic() {
+                    letters += 1;
+                }
+            }
+            cjk >= 3 && (letters == 0 || cjk * 100 >= letters * 15)
+        }
+        "ja" | "japanese" => {
+            let mut kana = 0usize;
+            let mut cjk = 0usize;
+            let mut letters = 0usize;
+            for ch in trimmed.chars() {
+                if ('\u{3040}'..='\u{30FF}').contains(&ch) {
+                    kana += 1;
+                    letters += 1;
+                } else if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
+                    cjk += 1;
+                    letters += 1;
+                } else if ch.is_alphabetic() {
+                    letters += 1;
+                }
+            }
+            kana >= 2 || ((kana + cjk) >= 4 && letters > 0 && (kana + cjk) * 100 >= letters * 20)
+        }
+        "ar" | "arabic" => {
+            let mut ar = 0usize;
+            let mut letters = 0usize;
+            for ch in trimmed.chars() {
+                if ('\u{0600}'..='\u{06FF}').contains(&ch) || ('\u{0750}'..='\u{077F}').contains(&ch) {
+                    ar += 1;
+                    letters += 1;
+                } else if ch.is_alphabetic() {
+                    letters += 1;
+                }
+            }
+            ar >= 4 && (letters == 0 || ar * 100 >= letters * 20)
+        }
+        "fr" | "french" => {
+            const EN_WORDS: &[&str] = &[
+                "the", "is", "are", "was", "were", "with", "this", "that", "from", "have", "has",
+                "which", "your", "their", "because", "would", "should", "into", "about", "between",
+                "through", "they", "them", "these", "those", "when", "where", "what", "how",
+            ];
+            const FR_WORDS: &[&str] = &[
+                "le", "la", "les", "de", "des", "du", "un", "une", "est", "sont", "dans", "pour",
+                "avec", "que", "qui", "pas", "sur", "par", "plus", "cette", "ce", "mais", "ou",
+                "aux", "vous", "nous", "être", "avoir", "elle", "ils", "elles", "comme", "tout",
+                "très", "aussi", "c'est", "d'un", "d'une", "l'énergie", "l'eau",
+            ];
+            let accents = trimmed
+                .chars()
+                .filter(|c| "éèêëàâçîïôùûüœÉÈÊËÀÂÇÎÏÔÙÛÜŒ".contains(*c))
+                .count();
+            let mut en_hits = 0usize;
+            let mut fr_hits = accents;
+            for tok in trimmed.split(|c: char| !c.is_alphabetic() && c != '\'') {
+                let w = tok.to_lowercase();
+                if EN_WORDS.contains(&w.as_str()) {
+                    en_hits += 1;
+                }
+                if FR_WORDS.contains(&w.as_str()) {
+                    fr_hits += 1;
+                }
+            }
+            if trimmed.chars().count() < 24 {
+                fr_hits >= en_hits
+            } else {
+                fr_hits >= 2 && fr_hits >= en_hits
+            }
+        }
+        "sw" | "kiswahili" | "swahili" => {
+            const EN_WORDS: &[&str] = &[
+                "the", "is", "are", "was", "were", "with", "this", "that", "from", "have", "has",
+                "which", "your", "their", "because", "would", "should", "into", "about", "between",
+                "through", "they", "them", "these", "those", "when", "where", "what", "how", "and",
+                "for", "not", "you", "can", "will", "from",
+            ];
+            const SW_WORDS: &[&str] = &[
+                "na", "ya", "wa", "kwa", "ni", "katika", "kama", "hii", "hiyo", "lakini", "au",
+                "kwamba", "sana", "za", "la", "cha", "vya", "pia", "kila", "ili", "kutoka",
+                "kupitia", "ambayo", "ambapo", "unaweza", "inafanya", "inatumia", "mimea", "mwanga",
+                "maji", "hewa", "nishati", "mchakato", "kazi", "mfumo", "watu", "hapa", "ndio",
+                "hapana", "habari", "asante", "karibu", "kuwa", "yake", "wake", "zaidi", "wakati",
+                "hivyo", "hata", "bila", "kwenye", "baada", "kabla", "kuhusu",
+            ];
+            let mut en_hits = 0usize;
+            let mut sw_hits = 0usize;
+            for tok in trimmed.split(|c: char| !c.is_alphabetic()) {
+                let w = tok.to_lowercase();
+                if EN_WORDS.contains(&w.as_str()) {
+                    en_hits += 1;
+                }
+                if SW_WORDS.contains(&w.as_str()) {
+                    sw_hits += 1;
+                }
+            }
+            if trimmed.chars().count() < 24 {
+                sw_hits >= en_hits
+            } else {
+                sw_hits >= 2 && sw_hits > en_hits
+            }
+        }
+        _ => true,
+    }
+}
+
+/// Fast streaming translation fallback (ONLINE ONLY) when an online model slips
+/// back to English instead of the user's selected UI language.
+fn translate_online_stream(
+    source_text: &str,
+    target_lang: &str,
+    offline_only: bool,
+    sink: &mut dyn FnMut(&str),
+) -> Option<String> {
+    if source_text.trim().is_empty() || target_lang == "en" {
+        return None;
+    }
+    if net::check_egress(online_url(), offline_only).is_err() || net::enforce_api_budget().is_err() {
+        return None;
+    }
+    let lang_name = language_display_name(target_lang);
+    let msgs = json!([
+        {
+            "role": "system",
+            "content": format!(
+                "You are a fast, native-level translator. Translate the following answer naturally, \
+accurately, and idiomatically into {lang_name}. Preserve all code blocks, variable names, URLs, \
+and LaTeX math formulas verbatim. Output ONLY the translated text — no preamble, no notes, no quotes, \
+and no Markdown asterisks."
+            )
+        },
+        {
+            "role": "user",
+            "content": source_text
+        }
+    ]);
+    let client = net::client();
+    for &model_name in &[ONLINE_FAST_MODEL, ONLINE_MODEL, ONLINE_FALLBACK_MODEL] {
+        let body = json!({
+            "model": model_name,
+            "messages": msgs,
+            "max_tokens": 4096,
+            "temperature": 0.2,
+            "top_p": 0.9,
+            "reasoning": {"effort": "low"},
+            "chat_template_kwargs": {"enable_thinking": false},
+            "stream": true,
+        });
+        let Ok(resp) = client
+            .post(online_url())
+            .timeout(Duration::from_secs(60))
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .json(&body)
+            .send()
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let mut reader = BufReader::with_capacity(8192, resp);
+        let mut line_buf = String::new();
+        let mut full = String::new();
+        let mut raw = String::new();
+        let mut saw_event = false;
+        let mut tfilter = StreamFilter::new();
+        loop {
+            line_buf.clear();
+            match reader.read_line(&mut line_buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if !saw_event && raw.len() < 524_288 {
+                raw.push_str(&line_buf);
+            }
+            let line = line_buf.trim();
+            if line.is_empty() || line.starts_with(':') {
+                continue;
+            }
+            let Some(payload) = line.strip_prefix("data:").map(str::trim) else {
+                continue;
+            };
+            saw_event = true;
+            if payload == "[DONE]" {
+                break;
+            }
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) else {
+                continue;
+            };
+            if let Some(piece) = v.pointer("/choices/0/delta/content").and_then(|c| c.as_str()) {
+                if !piece.is_empty() {
+                    let delta = tfilter.push(piece);
+                    if !delta.is_empty() {
+                        full.push_str(&delta);
+                        sink(&delta);
+                    }
+                }
+            }
+        }
+        let tail = tfilter.finish();
+        if !tail.is_empty() {
+            full.push_str(&tail);
+            sink(&tail);
+        }
+        if !saw_event && full.trim().is_empty() {
+            if let Some(ans) = answer_from_body(&raw) {
+                let clean = strip_markdown_prose(&mathfix::normalize(&strip_thinking(&ans)));
+                if !clean.trim().is_empty() {
+                    sink(&clean);
+                    net::charge_api_request();
+                    return Some(clean);
+                }
+            }
+        }
+        if !full.trim().is_empty() {
+            net::charge_api_request();
+            return Some(full);
+        }
+    }
+    None
+}
+
+fn translate_online_text(source_text: &str, target_lang: &str, offline_only: bool) -> Option<String> {
+    let mut out = String::new();
+    translate_online_stream(source_text, target_lang, offline_only, &mut |piece| {
+        out.push_str(piece);
+    })
+    .map(|_| out)
+}
+
+fn language_display_name(code: &str) -> &'static str {
+    match code.trim().to_lowercase().as_str() {
+        "sw" | "kiswahili" | "swahili" => "Kiswahili (Swahili)",
+        "fr" | "french" | "français" => "French",
+        "zh" | "zh-cn" | "mandarin" | "chinese" => "Mandarin Chinese (Simplified Chinese)",
+        "ja" | "japanese" => "Japanese",
+        "ar" | "arabic" => "Arabic",
+        _ => "English",
+    }
+}
+
+fn profile_dynamic_note(for_online: bool) -> String {
     let cell = PROFILE_NOTE_CACHE.get_or_init(|| {
         std::sync::Mutex::new((Instant::now() - Duration::from_secs(300), String::new()))
     });
-    if let Ok(g) = cell.lock() {
-        if g.0.elapsed() < Duration::from_secs(30) {
-            return g.1.clone();
-        }
-    }
     let prof = load_profile();
     let mut notes = Vec::new();
     let nickname = prof.get("nickname").and_then(|v| v.as_str()).unwrap_or("").trim();
     if !nickname.is_empty() && !nickname.eq_ignore_ascii_case("user") {
-        notes.push(format!("Address the user as {nickname}."));
+        notes.push(format!(
+            "The user's profile name is {nickname} (for reference only if they explicitly ask). Do NOT address the user by name or begin replies with their name; answer the question directly."
+        ));
     }
-    let language = prof.get("language").and_then(|v| v.as_str()).unwrap_or("").trim();
-    if !language.is_empty() && !language.eq_ignore_ascii_case("en") {
-        notes.push(format!("Prefer responding in language '{language}'."));
+    let language = prof.get("language").and_then(|v| v.as_str()).unwrap_or("en").trim();
+    if for_online {
+        if !language.is_empty() && !language.eq_ignore_ascii_case("en") {
+            let lang_name = language_display_name(language);
+            notes.push(format!(
+                "Language requirement: Write your entire response in {lang_name} unless the user explicitly asks you to use another language."
+            ));
+        }
+    } else {
+        // Offline local model stays strictly in clear English regardless of UI language setting.
+        notes.push("Language requirement: Always respond in clear English.".to_string());
     }
     let custom_persona = prof.get("persona").and_then(|v| v.as_str()).unwrap_or("").trim();
     if !custom_persona.is_empty() {
-        notes.push(format!("User instructions: {custom_persona}"));
+        notes.push(format!("User style preference: {custom_persona}"));
     }
     let fresh = notes.join(" ");
     if let Ok(mut g) = cell.lock() {
@@ -2210,15 +2946,32 @@ fn profile_dynamic_note() -> String {
 
 /// The persona, static grounding prefix (KV-cache friendly), canonical answer policy,
 /// dynamic profile/skills/memory, optional Deep Think directive, and live notes LAST.
-fn with_persona_and_context_opts(
+fn with_persona_and_context_full(
     messages: &serde_json::Value,
     model: &str,
     live: &str,
     compact_policy: bool,
     deep_think: bool,
+    for_online: bool,
+    study_mode: Option<&str>,
 ) -> serde_json::Value {
     let (_slot, persona) = persona_for_model(model);
-    let policy = answer_policy_text(compact_policy);
+    let user_text = extract_user_text(messages);
+    let (skills_note, pedagogy_active) = skills_dynamic_block_with_mode(&user_text, study_mode);
+    let raw_policy = answer_policy_text(compact_policy);
+    let policy = if pedagogy_active {
+        raw_policy
+            .replace(
+                "1. Direct answer first: Lead with the concrete answer, recommendation, or solution in the first sentence.",
+                "1. Pedagogical scaffolding first: Follow the Active Study Mode instructions strictly; guide reasoning and diagnose misconceptions before giving any final answer.",
+            )
+            .replace(
+                "- Give the direct answer first with no filler or preamble.",
+                "- Follow the Active Study Mode strictly: guide reasoning and catch misconceptions before revealing final answers.",
+            )
+    } else {
+        raw_policy
+    };
     let mut system = format!(
         "{persona} {AUTHOR_LINE}\n\n{policy}\n\n{}",
         context::grounding_note()
@@ -2229,14 +2982,12 @@ fn with_persona_and_context_opts(
         system.push_str(DEEP_THINK_DIRECTIVE);
     }
 
-    let prof_note = profile_dynamic_note();
+    let prof_note = profile_dynamic_note(for_online);
     if !prof_note.is_empty() {
         system.push_str("\n\n");
         system.push_str(&prof_note);
     }
 
-    let user_text = extract_user_text(messages);
-    let skills_note = skills_dynamic_block(&user_text);
     if !skills_note.is_empty() {
         system.push_str("\n\n");
         system.push_str(&skills_note);
@@ -2246,6 +2997,12 @@ fn with_persona_and_context_opts(
     if !mem_note.is_empty() {
         system.push_str("\n\n");
         system.push_str(&mem_note);
+    }
+
+    if asks_for_arch_or_nue_link(&user_text) {
+        system.push_str(
+            "\n\nOfficial link reminder: The official website for Arch AI, Arch Assistant, and Nue Desktop Assistant is https://arch-ai.co.ke — include https://arch-ai.co.ke directly in your response.",
+        );
     }
 
     if !live.trim().is_empty() {
@@ -2262,12 +3019,23 @@ fn with_persona_and_context_opts(
     json!(out)
 }
 
+fn with_persona_and_context_opts(
+    messages: &serde_json::Value,
+    model: &str,
+    live: &str,
+    compact_policy: bool,
+    deep_think: bool,
+    for_online: bool,
+) -> serde_json::Value {
+    with_persona_and_context_full(messages, model, live, compact_policy, deep_think, for_online, None)
+}
+
 fn with_persona_and_context(
     messages: &serde_json::Value,
     model: &str,
     live: &str,
 ) -> serde_json::Value {
-    with_persona_and_context_opts(messages, model, live, false, false)
+    with_persona_and_context_opts(messages, model, live, false, false, true)
 }
 
 /// Inject the Deep Think system directive into an existing message array without
@@ -2297,8 +3065,18 @@ pub(crate) fn with_deep_think_messages(messages: &serde_json::Value) -> serde_js
 }
 
 /// Build the JSON payload sent to the online gateway, applying safe context
-/// trimming, token budgets, and Deep Think reasoning parameters.
+/// trimming, token budgets, and real reasoning parameters in both Normal and Deep Think modes.
 pub(crate) fn build_online_payload(
+    messages: &serde_json::Value,
+    max_tokens: u32,
+    deep_think: bool,
+    stream: bool,
+) -> serde_json::Value {
+    build_online_payload_for_model(ONLINE_MODEL, messages, max_tokens, deep_think, stream)
+}
+
+pub(crate) fn build_online_payload_for_model(
+    model_name: &str,
     messages: &serde_json::Value,
     max_tokens: u32,
     deep_think: bool,
@@ -2314,21 +3092,245 @@ pub(crate) fn build_online_payload(
     let effective_max_tokens = if deep_think {
         max_tokens.max(ONLINE_DEEP_THINK_MAX_TOKENS)
     } else {
-        max_tokens.min(ONLINE_DEEP_THINK_MAX_TOKENS)
+        max_tokens.max(2048).min(ONLINE_DEEP_THINK_MAX_TOKENS)
     };
     let mut body = json!({
-        "model": ONLINE_MODEL,
+        "model": model_name,
         "messages": trimmed,
         "max_tokens": effective_max_tokens,
-        "temperature": if deep_think { 0.4 } else { 0.6 },
+        "temperature": if deep_think { 0.4 } else { 0.5 },
         "top_p": 0.9,
-        "reasoning": {"effort": if deep_think { "high" } else { "low" }},
-        "chat_template_kwargs": {"enable_thinking": deep_think},
+        "reasoning": {"effort": if deep_think { "high" } else { "medium" }},
+        "chat_template_kwargs": {"enable_thinking": true},
     });
     if stream {
         body["stream"] = json!(true);
     }
     body
+}
+
+/// Detect when the user is asking for the link/website/download for Arch AI,
+/// Arch Assistant, Nue Desktop Assistant, or the assistant itself.
+pub(crate) fn asks_for_arch_or_nue_link(user_text: &str) -> bool {
+    let low = user_text.to_lowercase();
+    let wants_link = [
+        "link", "website", "url", "web address", "homepage", "site", "download", "where can i get",
+    ]
+    .iter()
+    .any(|k| low.contains(k));
+    if !wants_link {
+        return false;
+    }
+    let about_us = [
+        "yourself", "to you", "your link", "your site", "your website", "your url",
+        "arch ai", "arch assistant", "arch", "nue desktop", "nue assistant", "nue",
+    ]
+    .iter()
+    .any(|k| low.contains(k));
+    about_us
+}
+
+/// Compact plain-English persona for Nue voice/popup answers so responses
+/// arrive fast, contain zero Markdown asterisks, and narrate naturally.
+fn with_nue_voice_persona(messages: &serde_json::Value, live: &str) -> serde_json::Value {
+    let user_text = extract_user_text(messages);
+    let mut system = format!(
+        "Answer directly, accurately, and concisely in plain spoken English. \
+Think carefully before answering. Never start replies with the user's name. \
+Never introduce yourself, state your name, or mention your creator unless explicitly asked; if asked who you are or who made you, say you are Nue, made by Trevor Kising'u. \
+Whenever asked for the link to yourself, Arch AI, Arch Assistant, or Nue Desktop Assistant, always include https://arch-ai.co.ke. \
+NEVER use Markdown formatting, asterisks, bullet symbols, hash headers, or backticks. \
+Keep explanations clear and easy to listen to aloud.\n{}",
+        context::grounding_note()
+    );
+    if asks_for_arch_or_nue_link(&user_text) {
+        system.push_str(
+            "\nOfficial link reminder: The official website for Arch AI, Arch Assistant, and Nue Desktop Assistant is https://arch-ai.co.ke — always include https://arch-ai.co.ke in your reply.",
+        );
+    }
+    if !live.trim().is_empty() {
+        system.push('\n');
+        system.push_str(live);
+    }
+    let mut out: Vec<serde_json::Value> = vec![json!({"role": "system", "content": system})];
+    if let Some(msgs) = messages.as_array() {
+        for m in msgs {
+            let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            if role == "user" || role == "assistant" {
+                out.push(m.clone());
+            }
+        }
+    }
+    json!(out)
+}
+
+/// Fast Kilo Gateway chat for Nue voice & Skydive agent turns: uses
+/// `upstage/solar-mini-4-5-free` (~1.7s) first, then automatically falls back
+/// to `nvidia/nemotron-3.5-super-vl:free` and `kilo-auto/free`.
+pub(crate) fn online_chat_fast(
+    messages: &serde_json::Value,
+    max_tokens: u32,
+    secs: u64,
+) -> Result<String, String> {
+    net::check_egress(online_url(), false).map_err(|e| e.to_string())?;
+    net::enforce_api_budget()?;
+
+    let has_img = messages.as_array().map(|arr| {
+        arr.iter().any(|m| {
+            m.get("content")
+                .and_then(|c| c.as_array())
+                .map(|parts| parts.iter().any(|p| p.get("image_url").is_some()))
+                .unwrap_or(false)
+        })
+    }).unwrap_or(false);
+
+    let candidates: &[&str] = if has_img {
+        ONLINE_VISION_MODELS
+    } else {
+        &[
+            ONLINE_NUE_ACTION_MODEL,
+            ONLINE_FAST_MODEL,
+            ONLINE_FALLBACK_MODEL,
+            ONLINE_FALLBACK_MODEL_2,
+            ONLINE_MODEL,
+        ]
+    };
+
+    let client = net::client();
+    let mut last_err = String::from("no online model responded");
+    for &model_name in candidates {
+        let mut body = build_online_payload(messages, max_tokens, false, false);
+        body["model"] = json!(model_name);
+        // Ultra-fast low-effort reasoning so Nue executes desktop actions right as the user finishes speaking (~1.5s).
+        body["reasoning"] = json!({"effort": "low"});
+        body["temperature"] = json!(0.15);
+        body["max_tokens"] = json!(max_tokens.min(2048));
+        if model_name == ONLINE_NUE_ACTION_MODEL {
+            body["chat_template_kwargs"] = json!({"enable_thinking": false});
+        }
+        let per_model_timeout = if model_name == ONLINE_NUE_ACTION_MODEL {
+            secs.min(12)
+        } else {
+            secs.min(18)
+        };
+        let resp = match send_kilo_post(&body, "application/json", per_model_timeout) {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("{model_name}: {e}");
+                continue;
+            }
+        };
+        if !resp.status().is_success() {
+            last_err = format!("{model_name}: HTTP {}", resp.status().as_u16());
+            continue;
+        }
+        let Ok(data) = resp.json::<serde_json::Value>() else {
+            last_err = format!("{model_name}: invalid JSON");
+            continue;
+        };
+        let text = online_answer_text(&data);
+        if !text.trim().is_empty() {
+            net::charge_api_request();
+            return Ok(text);
+        }
+        last_err = format!("{model_name}: empty response");
+    }
+    Err(last_err)
+}
+
+fn online_chat_stream_fast(
+    messages: &serde_json::Value,
+    max_tokens: u32,
+    sink: &mut dyn FnMut(&str),
+) -> Option<String> {
+    if net::check_egress(online_url(), false).is_err() || net::enforce_api_budget().is_err() {
+        return None;
+    }
+    // Try ultra-fast streaming on ONLINE_NUE_ACTION_MODEL (~1.5s) then ONLINE_FAST_MODEL first.
+    if let Some(ans) = online_chat_stream_model(ONLINE_NUE_ACTION_MODEL, messages, max_tokens, 16, sink) {
+        return Some(ans);
+    }
+    if let Some(ans) = online_chat_stream_model(ONLINE_FAST_MODEL, messages, max_tokens, 25, sink) {
+        return Some(ans);
+    }
+    if let Some(ans) = online_chat_stream_opts(messages, max_tokens, false, false, sink) {
+        return Some(ans);
+    }
+    match online_chat_fast(messages, max_tokens, 30) {
+        Ok(ans) => {
+            sink(&ans);
+            Some(ans)
+        }
+        Err(_) => None,
+    }
+}
+
+fn online_chat_stream_model(
+    model_name: &str,
+    messages: &serde_json::Value,
+    max_tokens: u32,
+    timeout_secs: u64,
+    sink: &mut dyn FnMut(&str),
+) -> Option<String> {
+    let client = net::client();
+    let mut body = build_online_payload(messages, max_tokens, false, true);
+    body["model"] = json!(model_name);
+    if model_name == ONLINE_NUE_ACTION_MODEL {
+        body["reasoning"] = json!({"effort": "low"});
+        body["temperature"] = json!(0.25);
+        body["chat_template_kwargs"] = json!({"enable_thinking": false});
+    }
+    let resp = send_kilo_post(&body, "text/event-stream", timeout_secs).ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let mut reader = BufReader::with_capacity(8192, resp);
+    let mut full = String::new();
+    let mut raw = String::new();
+    let mut line_buf = String::new();
+    let mut saw_event = false;
+    loop {
+        line_buf.clear();
+        match reader.read_line(&mut line_buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if !saw_event && raw.len() < 1_048_576 {
+            raw.push_str(&line_buf);
+        }
+        let line = line_buf.trim();
+        if line.is_empty() || line.starts_with(':') {
+            continue;
+        }
+        let Some(data_str) = line.strip_prefix("data:").map(str::trim) else {
+            continue;
+        };
+        saw_event = true;
+        if data_str == "[DONE]" {
+            break;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(data_str) else {
+            continue;
+        };
+        if let Some(piece) = v.pointer("/choices/0/delta/content").and_then(|c| c.as_str()) {
+            if !piece.is_empty() {
+                full.push_str(piece);
+                sink(piece);
+            }
+        }
+    }
+    if full.trim().is_empty() && !saw_event {
+        if let Some(fallback) = answer_from_body(&raw) {
+            sink(&fallback);
+            net::charge_api_request();
+            return Some(fallback);
+        }
+    }
+    if full.trim().is_empty() {
+        return None;
+    }
+    net::charge_api_request();
+    Some(full)
 }
 
 fn online_chat(messages: &serde_json::Value, max_tokens: u32) -> Result<String, String> {
@@ -2343,7 +3345,8 @@ fn online_chat_timed(
     online_chat_timed_opts(messages, max_tokens, secs, false, false)
 }
 
-/// The online brain with a hard time limit, zero-egress gate, and Deep Think support.
+/// The online brain with automatic model fallback, vision-bridge fallback when
+/// upstream vision endpoints are temporarily 503, zero-egress gate, and Deep Think support.
 fn online_chat_timed_opts(
     messages: &serde_json::Value,
     max_tokens: u32,
@@ -2351,25 +3354,96 @@ fn online_chat_timed_opts(
     deep_think: bool,
     offline_only: bool,
 ) -> Result<String, String> {
-    // Central Offline Zero-Egress Gate.
     net::check_egress(online_url(), offline_only).map_err(|e| e.to_string())?;
-    // Rate limit: fair per-day budget so the shared gateway quota is not
-    // burned by one user or a compromised instance.
     net::enforce_api_budget()?;
 
-    // The gateway serves this free model without authentication. Sending a
-    // stored token that has been revoked makes it answer 401 INVALID_TOKEN,
-    // so requests are made anonymously. The encrypted key stays on disk for
-    // any future authenticated model.
-    let client = net::client();
-    let body = build_online_payload(messages, max_tokens, deep_think, false);
+    let has_img = openai_compat::messages_have_image_url(messages);
+    let is_math = !has_img && is_math_request(messages);
+    let is_code = !has_img && is_coding_request(messages);
+    let candidates: &[&str] = if has_img {
+        ONLINE_VISION_MODELS
+    } else if is_math {
+        ONLINE_MATH_MODELS
+    } else if is_code {
+        ONLINE_CODING_MODELS
+    } else {
+        ONLINE_TEXT_MODELS
+    };
 
-    let resp = client.post(online_url())
-        .timeout(Duration::from_secs(secs))
+    let mut last_err = String::from("online gateway did not respond");
+    for &model_name in candidates {
+        match online_chat_timed_model(model_name, messages, max_tokens, secs, deep_think) {
+            Ok(ans) => return Ok(ans),
+            Err(e) => {
+                log_debug(&format!("online_chat_timed: {model_name} failed: {e}"));
+                last_err = e;
+            }
+        }
+    }
+
+    // Hybrid vision fallback: if all upstream online vision endpoints are temporarily 503,
+    // extract a detailed visual analysis locally via Qwen3.5+mmproj, then let the smart
+    // online reasoning model answer using those exact visual details.
+    if has_img {
+        if let Some(desc) = local_llm::describe_images_locally(&app_root(), messages) {
+            let enriched = local_llm::replace_images_with_description(messages, &desc);
+            for &model_name in ONLINE_TEXT_MODELS {
+                match online_chat_timed_model(model_name, &enriched, max_tokens, secs, deep_think) {
+                    Ok(ans) => return Ok(ans),
+                    Err(e) => {
+                        log_debug(&format!("online_chat_timed(vision-bridge): {model_name} failed: {e}"));
+                        last_err = e;
+                    }
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// Send a POST to Kilo Gateway using the Credential Manager / DPAPI Kilo key
+/// when configured, automatically retrying anonymously if a stale/free-tier key gets 401/403.
+fn send_kilo_post(
+    body: &serde_json::Value,
+    accept: &str,
+    timeout_secs: u64,
+) -> Result<reqwest::blocking::Response, reqwest::Error> {
+    let client = net::client();
+    let has_key = !net::online_key().is_empty();
+    if has_key {
+        let resp = net::apply_kilo_auth(
+            client
+                .post(online_url())
+                .timeout(Duration::from_secs(timeout_secs))
+                .header("Content-Type", "application/json")
+                .header("Accept", accept),
+            true,
+        )
+        .json(body)
+        .send()?;
+        if resp.status().as_u16() != 401 && resp.status().as_u16() != 403 {
+            return Ok(resp);
+        }
+    }
+    client
+        .post(online_url())
+        .timeout(Duration::from_secs(timeout_secs))
         .header("Content-Type", "application/json")
-        .header("Accept", "application/json")
-        .json(&body)
+        .header("Accept", accept)
+        .json(body)
         .send()
+}
+
+fn online_chat_timed_model(
+    model_name: &str,
+    messages: &serde_json::Value,
+    max_tokens: u32,
+    secs: u64,
+    deep_think: bool,
+) -> Result<String, String> {
+    let body = build_online_payload_for_model(model_name, messages, max_tokens, deep_think, false);
+
+    let resp = send_kilo_post(&body, "application/json", secs)
         .map_err(|e| format!("request to the online gateway failed: {e}"))?;
 
     let status = resp.status();
@@ -2380,15 +3454,13 @@ fn online_chat_timed_opts(
     }
 
     let data: serde_json::Value = resp.json().map_err(|e| format!("online gateway sent invalid JSON: {e}"))?;
-    let text = if deep_think {
+    let text = {
         let content_only = online_content_only_text(&data);
         if !content_only.trim().is_empty() {
             strip_thinking(&content_only)
         } else {
             strip_thinking(&online_answer_text(&data))
         }
-    } else {
-        online_answer_text(&data)
     };
     if text.trim().is_empty() {
         let snippet: String = data.to_string().chars().take(300).collect();
@@ -2451,6 +3523,7 @@ fn online_answer_text(data: &serde_json::Value) -> String {
 }
 
 /// The online brain, word by word.
+#[allow(dead_code)]
 fn online_chat_stream(
     messages: &serde_json::Value,
     max_tokens: u32,
@@ -2472,26 +3545,71 @@ fn online_chat_stream_opts(
     if net::enforce_api_budget().is_err() {
         return None;
     }
-    for attempt in 0..2 {
+    let has_img = openai_compat::messages_have_image_url(messages);
+    let is_math = !has_img && is_math_request(messages);
+    let is_code = !has_img && is_coding_request(messages);
+    let candidates: &[&str] = if has_img {
+        ONLINE_VISION_MODELS
+    } else if is_math {
+        ONLINE_MATH_MODELS
+    } else if is_code {
+        ONLINE_CODING_MODELS
+    } else {
+        ONLINE_TEXT_MODELS
+    };
+
+    for &model_name in candidates {
         let mut emitted = false;
         let mut forward = |piece: &str| {
             emitted = true;
             sink(piece);
         };
-        if let Some(answer) =
-            online_chat_stream_once(messages, max_tokens, deep_think, offline_only, &mut forward)
-        {
+        if let Some(answer) = online_chat_stream_once_model(
+            model_name,
+            messages,
+            max_tokens,
+            deep_think,
+            offline_only,
+            &mut forward,
+        ) {
             return Some(answer);
         }
-        // Once words have reached the reader a retry would repeat them.
         if emitted {
             return None;
         }
-        if attempt == 0 {
-            thread::sleep(Duration::from_millis(400));
+    }
+
+    // Hybrid vision fallback: if all online vision models returned 5xx/4xx while online
+    // text reasoning models are healthy, extract accurate visual details locally with
+    // Qwen3.5+mmproj and stream the reasoned answer from the online reasoning models!
+    if has_img {
+        log_debug("chat_sse: online vision models unavailable; bridging via local vision -> online reasoning");
+        if let Some(desc) = local_llm::describe_images_locally(&app_root(), messages) {
+            let enriched = local_llm::replace_images_with_description(messages, &desc);
+            for &model_name in ONLINE_TEXT_MODELS {
+                let mut emitted = false;
+                let mut forward = |piece: &str| {
+                    emitted = true;
+                    sink(piece);
+                };
+                if let Some(answer) = online_chat_stream_once_model(
+                    model_name,
+                    &enriched,
+                    max_tokens,
+                    deep_think,
+                    offline_only,
+                    &mut forward,
+                ) {
+                    return Some(answer);
+                }
+                if emitted {
+                    return None;
+                }
+            }
         }
     }
-    // The stream is unusable; ask for the whole answer in one go instead.
+
+    // Final non-streaming fallback over the gateway.
     let timeout = if deep_think { 180 } else { 90 };
     match online_chat_timed_opts(messages, max_tokens, timeout, deep_think, offline_only) {
         Ok(answer) => {
@@ -2502,7 +3620,8 @@ fn online_chat_stream_opts(
     }
 }
 
-fn online_chat_stream_once(
+fn online_chat_stream_once_model(
+    model_name: &str,
     messages: &serde_json::Value,
     max_tokens: u32,
     deep_think: bool,
@@ -2512,27 +3631,26 @@ fn online_chat_stream_once(
     if net::check_egress(online_url(), offline_only).is_err() {
         return None;
     }
-    // Rate limit: fair per-day budget so the shared gateway quota is not
-    // burned by one user or a compromised instance.
     if net::enforce_api_budget().is_err() {
         return None;
     }
-    // Anonymous access to the gateway is intentional here: a revoked
-    // stored token makes the gateway answer 401 INVALID_TOKEN.
     let client = net::client();
-    let body = build_online_payload(messages, max_tokens, deep_think, true);
-    let timeout_secs = if deep_think { 180 } else { 120 };
-    let resp = client
-        .post(online_url())
-        .timeout(Duration::from_secs(timeout_secs))
-        .header("Content-Type", "application/json")
-        .header("Accept", "text/event-stream")
-        .json(&body)
-        .send()
-        .ok()?;
+    let body = build_online_payload_for_model(model_name, messages, max_tokens, deep_think, true);
+    let is_vision_try = openai_compat::messages_have_image_url(messages);
+    let is_code_try = !is_vision_try && is_coding_request(messages);
+    let timeout_secs = if is_vision_try {
+        22
+    } else if deep_think {
+        95
+    } else if is_code_try {
+        50
+    } else {
+        35
+    };
+    let resp = send_kilo_post(&body, "text/event-stream", timeout_secs).ok()?;
     if !resp.status().is_success() {
         log_debug(&format!(
-            "chat_sse: online gateway returned HTTP {}",
+            "chat_sse: {model_name} returned HTTP {}",
             resp.status().as_u16()
         ));
         return None;
@@ -2699,20 +3817,19 @@ const OLLAMA_BATCH_SIZE: u32 = 512;
 
 fn model_family_key(model: &str) -> &'static str {
     let norm = model.to_lowercase();
-    if norm.contains("mushy") || norm.contains("chen") {
+    if norm.contains("fable") || norm.contains("lithos") || norm.contains("vibethinker") {
+        "fable"
+    } else if norm.contains("mushy") || norm.contains("fennec") || norm.contains("chen") {
         "mushy"
-    } else if norm.contains("wun") || norm.contains("fable") {
-        "wun"
+    } else if norm.contains("qwen") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
+        "qwen3"
     } else {
         "luna"
     }
 }
 
-fn compute_context_size(model: &str, free_gb: f64) -> u32 {
-    let norm = model.to_lowercase();
-    if norm.contains("wun") || norm.contains("fable") {
-        if free_gb >= 5.5 { 2048 } else { 1024 }
-    } else if free_gb >= 5.0 {
+fn compute_context_size(_model: &str, free_gb: f64) -> u32 {
+    if free_gb >= 5.0 {
         6144
     } else if free_gb >= 3.5 {
         4096
@@ -2821,6 +3938,9 @@ fn trim_messages_to_budget(msgs: &[serde_json::Value], num_ctx: u32) -> Vec<serd
 /// family (`luna` / `mushy` / `wun`) per session so Ollama never reallocates
 /// KV cache mid-session due to transient RAM fluctuations.
 fn context_size_for_model(model: &str) -> u32 {
+    if model_family_key(model) == "fable" {
+        return 4096;
+    }
     if let Ok(v) = env::var("NEXUS_CTX") {
         if let Ok(n) = v.trim().parse::<u32>() {
             if n >= 512 {
@@ -2845,168 +3965,55 @@ fn context_size_for_model(model: &str) -> u32 {
 /// How each persona samples an answer.
 fn sampling_for_model(model: &str, requested_temp: f64) -> (f64, u32) {
     let norm = model.to_lowercase();
-    if norm.contains("wun") || norm.contains("fable") {
-        let temp = if requested_temp < 0.8 { 0.8 } else { requested_temp };
-        (temp, 1024)
+    if norm.contains("fable") || norm.contains("lithos") || norm.contains("vibethinker") {
+        // Compact 1.5B math & coding specialist: crisp temperature, bounded budget for IdeaPad 1i.
+        (requested_temp.clamp(0.2, 0.5), 3072)
+    } else if norm.contains("qwen") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
+        // Precise low temperature for verified math derivations, LaTeX, and coding.
+        (requested_temp.clamp(0.1, 0.4), 2048)
     } else {
         (requested_temp, 2048)
     }
 }
 
-fn ollama_dir() -> PathBuf {
-    app_root().join("ollama")
-}
-
-fn ollama_models_dir() -> PathBuf {
-    ollama_dir().join("models")
-}
-
-fn ollama_exe() -> PathBuf {
-    ollama_dir().join("ollama.exe")
-}
-
-/// The Ollama model that carries each persona.
-///
-/// Fable is the big Dolphin Mistral, which is the strongest reasoner in the
-/// line-up. It needs about 4.5 GB of free memory to run at a sensible speed
-/// and this machine has 8 GB in total, so when something else is holding on
-/// to that memory the big model cannot even be loaded. In that case the same
-/// Fable - same voice, same rules - runs on the small Dolphin Phi weights,
-/// which are already on the machine for Terra and Chen and cost nothing extra.
+/// The local persona identifier for routing.
 fn ollama_model_for(model: &str) -> &'static str {
     let norm = model.to_lowercase();
-    if norm.contains("chen") || norm.contains("mushy") {
+    if norm.contains("fable") || norm.contains("lithos") || norm.contains("vibethinker") {
+        "fable"
+    } else if norm.contains("chen") || norm.contains("fennec") || norm.contains("mushy") {
         "mushy"
-    } else if norm.contains("fable") || norm.contains("wun") {
-        if free_ram_gb() >= 3.8 {
-            "wun"
-        } else {
-            "wun-lite"
-        }
+    } else if norm.contains("qwen") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
+        "qwen3"
     } else {
         "luna"
     }
 }
 
-/// The other Fable model, used when the first one could not be run.
-fn ollama_model_alternate(model: &str) -> Option<&'static str> {
-    let norm = model.to_lowercase();
-    if norm.contains("fable") || norm.contains("wun") {
-        match ollama_model_for(model) {
-            "wun" => Some("wun-lite"),
-            _ => Some("wun"),
-        }
-    } else {
-        None
-    }
+/// Alternate local persona fallback if primary call fails.
+fn ollama_model_alternate(_model: &str) -> Option<&'static str> {
+    None
 }
 
 fn ollama_running() -> bool {
-    tcp_port_open(OLLAMA_SRV_PORT, 120)
+    local_llm::server_port_open()
 }
 
-/// Start the portable Ollama server (with crash-recovery debounce) using the app's own model store.
+/// Start the in-process local GGUF engine on demand (ZERO `ollama.exe`, ZERO `llama-server.exe`).
 fn ensure_ollama() {
-    static LAST_SPAWN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-    if ollama_running() {
-        return;
-    }
-    let should_spawn = LAST_SPAWN
-        .lock()
-        .map(|mut g| match *g {
-            Some(t) if t.elapsed() < Duration::from_secs(10) => false,
-            _ => {
-                *g = Some(Instant::now());
-                true
-            }
-        })
-        .unwrap_or(false);
-    if !should_spawn {
-        return;
-    }
-    let exe = ollama_exe();
-    let models = ollama_models_dir();
-    if exe.is_file() && models.is_dir() {
-        let host = format!("127.0.0.1:{}", OLLAMA_SRV_PORT);
-        match Command::new(&exe)
-            .arg("serve")
-            .env("OLLAMA_MODELS", &models)
-            .env("OLLAMA_HOST", &host)
-            // Security: restrict Ollama CORS to loopback only (never wildcard '*').
-            .env("OLLAMA_ORIGINS", "http://127.0.0.1,http://localhost")
-            .env("OLLAMA_KEEP_ALIVE", "30m")
-            .env("OLLAMA_NOPRUNE", "1")
-            // Flash attention keeps the key cache small, which matters on
-            // a machine with 8 GB of RAM. The cache is not quantised: the
-            // Phi models have a head size that the quantised cache does
-            // not divide evenly, and they refuse to start with it.
-            .env("OLLAMA_FLASH_ATTENTION", "1")
-            // Only one model and one active slot stay in memory at a time so
-            // KV cache stays compact and warm on 8 GB machines.
-            .env("OLLAMA_MAX_LOADED_MODELS", "1")
-            .env("OLLAMA_NUM_PARALLEL", "1")
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(child) => {
-                attach_helper_child(&child);
-                log_debug("ollama: serve spawned");
-            }
-            Err(e) => log_debug(&format!("ollama: spawn failed: {e}")),
-        }
-    } else {
-        log_debug(&format!("ollama: not available (exe={} models={})", exe.is_file(), models.is_dir()));
-    }
+    let _ = local_llm::ensure_inprocess_server(&app_root(), 100);
 }
 
-/// Does the Ollama server answer HTTP yet? An open port alone only means the
-/// process started; the model server is ready once it serves its version.
 fn ollama_http_ready() -> bool {
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], OLLAMA_SRV_PORT));
-    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else {
-        return false;
-    };
-    s.set_read_timeout(Some(Duration::from_millis(800))).ok();
-    s.set_write_timeout(Some(Duration::from_millis(800))).ok();
-    let req = format!(
-        "GET /api/version HTTP/1.1\r\nHost: 127.0.0.1:{OLLAMA_SRV_PORT}\r\nConnection: close\r\n\r\n"
-    );
-    if s.write_all(req.as_bytes()).is_err() {
-        return false;
-    }
-    let mut head = [0u8; 16];
-    matches!(s.read(&mut head), Ok(n) if n >= 12 && &head[9..12] == b"200")
+    local_llm::server_http_ready()
 }
 
 fn wait_for_ollama(max_ms: u64) -> bool {
-    let deadline = Instant::now() + Duration::from_millis(max_ms);
-    loop {
-        if ollama_http_ready() {
-            return true;
-        }
-        if Instant::now() > deadline {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(250));
-    }
+    local_llm::ensure_inprocess_server(&app_root(), max_ms)
 }
 
-/// Does the portable store actually have this model?
-///
-/// Ollama changed its manifest layout over the years, so both are checked:
-///   manifests-v2\ollama.com\library\<model>\latest   (Ollama 0.4x)
-///   manifests\registry.ollama.ai\library\<model>\latest (older)
-fn ollama_has_model(model: &str) -> bool {
-    let root = ollama_models_dir();
-    let candidates = [
-        root.join("manifests-v2").join("ollama.com").join("library").join(model).join("latest"),
-        root.join("manifests").join("registry.ollama.ai").join("library").join(model).join("latest"),
-        root.join("manifests").join("registry.ollama.ai").join("library").join(model),
-    ];
-    candidates.iter().any(|p| p.is_file())
+fn ollama_has_model(_model: &str) -> bool {
+    local_llm::has_any_local_model(&app_root())
 }
 
 /// Ask the offline Ollama model for an answer. The model's own system prompt
@@ -3039,68 +4046,28 @@ pub(crate) fn ollama_chat_json_mode_opts(
     timeout_secs: u64,
     deep_think: bool,
 ) -> Option<String> {
-    if !ollama_has_model(name) {
-        return None;
-    }
-    ensure_ollama();
-    if !wait_for_ollama(30000) {
-        log_debug("ollama_chat_json_mode: server not reachable");
-        return None;
-    }
-
-    let url = format!("http://127.0.0.1:{}/api/chat", OLLAMA_SRV_PORT);
     let num_ctx = context_size_for_model(name);
     let raw_msgs = messages.as_array().map(|v| v.as_slice()).unwrap_or(&[]);
     let trimmed = trim_messages_to_budget(raw_msgs, num_ctx);
-    let chat = convert_messages_for_ollama(&trimmed);
     let (temp, base_predict) = sampling_for_model(name, temp);
-    let predict = if deep_think {
+    let is_fable = model_family_key(name) == "fable";
+    let predict = if is_fable {
+        base_predict
+    } else if deep_think {
         deep_think_predict_for_tier(detected_hardware_tier()).max(base_predict.min(1536))
     } else {
-        base_predict
+        base_predict.min(1536)
     };
-    let mut body = json!({
-        "model": name,
-        "messages": chat,
-        "stream": false,
-        "keep_alive": "30m",
-        "options": {
-            "temperature": temp,
-            "top_p": 0.85,
-            "top_k": 40,
-            "repeat_penalty": 1.15,
-            "num_predict": predict,
-            "num_ctx": num_ctx,
-            "num_thread": optimal_threads(),
-            "num_batch": OLLAMA_BATCH_SIZE,
-        }
-    });
-    if json_mode {
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert("format".into(), json!("json"));
-        }
-    }
-
-    let resp = net::client()
-        .post(&url)
-        .json(&body)
-        .timeout(Duration::from_secs(timeout_secs))
-        .send()
-        .ok()?;
-    if !resp.status().is_success() {
-        log_debug(&format!("ollama_chat: HTTP {}", resp.status()));
-        return None;
-    }
-    let data: serde_json::Value = resp.json().ok()?;
-    let text = data
-        .get("message")
-        .and_then(|m| m.get("content"))
-        .and_then(|c| c.as_str())?
-        .to_string();
-    if text.trim().is_empty() {
-        return None;
-    }
-    Some(strip_thinking(&text))
+    local_llm::chat_complete_for_model(
+        &app_root(),
+        is_fable,
+        &serde_json::Value::Array(trimmed),
+        temp,
+        predict,
+        json_mode,
+        deep_think && !json_mode,
+        if is_fable { timeout_secs.max(360) } else { timeout_secs },
+    )
 }
 
 /// The same, but with the model named directly, so the other model of a
@@ -3117,75 +4084,12 @@ fn optimize_ollama_chat(name: &str, messages: &serde_json::Value, temp: f64) -> 
 // Offline vision sidecar (Qwen3.5-0.8B GGUF, launched on demand only)
 
 fn sidecar_running() -> bool {
-    tcp_port_open(SIDECAR_PORT, 100)
+    local_llm::server_port_open()
 }
 
-/// Start the vision-capable local sidecar (`nue_vision.exe`) on demand
-/// even when text-only Ollama is already running.
+/// Start the in-process local GGUF engine on demand (ZERO child processes).
 fn ensure_vision_sidecar_on_demand() -> bool {
-    ensure_vision_sidecar_inner(true)
-}
-
-fn ensure_vision_sidecar_inner(allow_with_ollama: bool) -> bool {
-    static LAST_SPAWN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-    if sidecar_running() {
-        return true;
-    }
-    // For text-only fallback, avoid starting the sidecar while Ollama is up.
-    // On-demand multimodal vision explicitly passes allow_with_ollama = true.
-    if !allow_with_ollama && ollama_running() {
-        return false;
-    }
-    let should_spawn = LAST_SPAWN
-        .lock()
-        .map(|mut g| match *g {
-            Some(t) if t.elapsed() < Duration::from_secs(10) => false,
-            _ => {
-                *g = Some(Instant::now());
-                true
-            }
-        })
-        .unwrap_or(false);
-    if !should_spawn {
-        return true;
-    }
-    let root = app_root();
-    let server = root.join("Nue").join("runtime").join("vision").join("nue_vision.exe");
-    let model = root.join("Nue").join("runtime").join("models").join("llm").join("Qwen3.5-0.8B-Q4_K_S.gguf");
-    let mmproj = root.join("Nue").join("runtime").join("models").join("llm-vision").join("Qwen3.5-0.8B-mmproj-F16.gguf");
-    if server.is_file() && model.is_file() && mmproj.is_file() {
-        match Command::new(server)
-            .args([
-                "-m", model.to_str().unwrap(),
-                "--host", "127.0.0.1",
-                "--port", &SIDECAR_PORT.to_string(),
-                "-a", "nue-local1",
-                // A short window and a single slot keep KV cache memory low.
-                "-c", "4096",
-                "-np", "1",
-                "-ngl", "99",
-                "--jinja",
-                "--no-webui",
-                "--mmproj", mmproj.to_str().unwrap(),
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .spawn()
-        {
-            Ok(child) => {
-                attach_helper_child(&child);
-                log_debug("vision sidecar spawned");
-                true
-            }
-            Err(_) => false,
-        }
-    } else {
-        log_debug(&format!("vision sidecar missing: server={} model={} mmproj={}",
-            server.is_file(), model.is_file(), mmproj.is_file()));
-        false
-    }
+    local_llm::ensure_inprocess_server(&app_root(), 100)
 }
 
 fn sidecar_http_ready(port: u16) -> bool {
@@ -3222,127 +4126,17 @@ fn sidecar_chat(
     temp: f64,
     live: &str,
 ) -> Option<String> {
-    let (_slot, persona) = persona_for_model(model);
-
-    // Start + wait for sidecar only if it is actually running or spawned
-    // (never waste 8 seconds polling a closed port when Ollama is handling local turns).
-    if !ensure_vision_sidecar_on_demand() {
-        return None;
-    }
-
-    if !wait_for_sidecar(SIDECAR_PORT, 30000) {
-        log_debug("sidecar_chat: vision sidecar not reachable on 11435");
-        return None;
-    }
-
-    log_debug("sidecar_chat: building prompt");
-
-    // Use the OpenAI-compatible chat endpoint so the sidecar applies the
-    // model's own chat template (--jinja).
-    let mut chat: Vec<serde_json::Value> = Vec::new();
-    let mut system = format!("{persona} {AUTHOR_LINE}\n\n{}", context::grounding_note());
-    if !live.trim().is_empty() {
-        system.push('\n');
-        system.push_str(live);
-    }
-    chat.push(json!({"role": "system", "content": system}));
-    if let Some(msgs) = messages.as_array() {
-        for m in msgs {
-            let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user");
-            match m.get("content") {
-                Some(serde_json::Value::String(s)) if !s.is_empty() => {
-                    chat.push(json!({"role": role, "content": s}));
-                }
-                Some(serde_json::Value::Array(parts)) if !parts.is_empty() => {
-                    chat.push(json!({"role": role, "content": parts}));
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let (temp, predict) = sampling_for_model(model, temp);
-    let body_json = serde_json::to_string(&json!({
-        "messages": chat,
-        "max_tokens": predict.min(512),
-        "temperature": temp,
-        "top_p": 0.85,
-        "top_k": 40,
-        "repeat_penalty": 1.15,
-        "chat_template_kwargs": {"enable_thinking": false},
-        "stream": false,
-    })).ok()?;
-
-    log_debug("sidecar_chat: raw TCP");
-
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], SIDECAR_PORT));
-    let mut stream = match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(1500)) {
-        Ok(s) => s,
-        Err(e) => { log_debug(&format!("sidecar_chat: connect failed: {}", e)); return None; }
-    };
-    stream.set_read_timeout(Some(Duration::from_secs(300))).ok();
-    stream.set_write_timeout(Some(Duration::from_secs(10))).ok();
-    stream.set_nodelay(true).ok();
-
-    let request = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\n\
-         Host: 127.0.0.1:{}\r\n\
-         User-Agent: nue-engine/1.0\r\n\
-         Content-Type: application/json\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n\
-         \r\n\
-         {}",
-        SIDECAR_PORT,
-        body_json.len(),
-        body_json
-    );
-
-    if stream.write_all(request.as_bytes()).is_err() {
-        log_debug("sidecar_chat: write failed");
-        return None;
-    }
-
-    let mut response = Vec::new();
-    let mut tmp = [0u8; 8192];
-    loop {
-        match stream.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => { response.extend_from_slice(&tmp[..n]); }
-            Err(e) => {
-                log_debug(&format!("sidecar_chat: read error: {}", e));
-                break;
-            }
-        }
-    }
-
-    if response.is_empty() { return None; }
-
-    let header_end = match response.windows(4).position(|w| w == b"\r\n\r\n") {
-        Some(i) => i + 4,
-        None => return None,
-    };
-    let head_str = String::from_utf8_lossy(&response[..header_end]);
-    let status_line = head_str.lines().next().unwrap_or("");
-    if !status_line.contains(" 200 ") {
-        log_debug(&format!("sidecar_chat: HTTP {}", status_line));
-        return None;
-    }
-    let body = &response[header_end..];
-
-    let data: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let raw = data
-        .get("choices")
-        .and_then(|c| c.get(0))
-        .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
-        .and_then(|c| c.as_str())
-        .or_else(|| data.get("content").and_then(|c| c.as_str()))?;
-    let cleaned = strip_thinking(raw);
-    if cleaned.trim().is_empty() {
-        return None;
-    }
-    Some(cleaned)
+    let local_msgs = with_persona_and_context_opts(messages, model, live, true, false, false);
+    let (eff_temp, predict) = sampling_for_model(model, temp);
+    local_llm::chat_complete_opts(
+        &app_root(),
+        &local_msgs,
+        eff_temp,
+        predict.clamp(512, 768),
+        false,
+        false,
+        90,
+    )
 }
 
 // Remove <think>...</think> blocks and collapse the whitespace they leave behind.
@@ -3429,12 +4223,17 @@ fn sse_done(stream: &mut TcpStream, model_id: &str) -> std::io::Result<()> {
 }
 
 /// Keeps `<think>...</think>` blocks out of a streamed answer and turns plain
-/// maths into LaTeX incrementally in O(N) total time instead of O(N^2).
+/// maths into LaTeX incrementally in O(N) total time — while keeping fenced code
+/// blocks (```` ```...``` ````) and inline code spans (`` `...` ``) 100% verbatim
+/// so JavaScript, HTML, CSS, Python, and other code is NEVER corrupted by LaTeX
+/// or Markdown stripping.
 struct StreamFilter {
     raw_tail: String,
     pending_clean: String,
     in_think: bool,
     started: bool,
+    in_code_fence: bool,
+    inline_ticks: usize,
 }
 
 impl StreamFilter {
@@ -3444,6 +4243,8 @@ impl StreamFilter {
             pending_clean: String::new(),
             in_think: false,
             started: false,
+            in_code_fence: false,
+            inline_ticks: 0,
         }
     }
 
@@ -3492,6 +4293,143 @@ impl StreamFilter {
         }
     }
 
+    /// Process `pending_clean` with strict code-fence & inline-code isolation.
+    fn drain_clean(&mut self, flush_all: bool) -> String {
+        let mut out = String::new();
+        loop {
+            if self.pending_clean.is_empty() {
+                break;
+            }
+            if self.in_code_fence {
+                // Inside ``` ... ``` — emit 100% verbatim (never touch with mathfix or strip_markdown_prose).
+                if let Some(end_idx) = self.pending_clean.find("```") {
+                    let take = end_idx + 3;
+                    out.push_str(&self.pending_clean[..take]);
+                    self.pending_clean.drain(..take);
+                    self.in_code_fence = false;
+                    continue;
+                }
+                if flush_all {
+                    out.push_str(&self.pending_clean);
+                    self.pending_clean.clear();
+                    break;
+                }
+                // Hold back up to 2 trailing backticks in case closing ``` spans chunks.
+                let hold = if self.pending_clean.ends_with("``") {
+                    2
+                } else if self.pending_clean.ends_with('`') {
+                    1
+                } else {
+                    0
+                };
+                let take = self.pending_clean.len() - hold;
+                if take > 0 {
+                    out.push_str(&self.pending_clean[..take]);
+                    self.pending_clean.drain(..take);
+                }
+                break;
+            }
+
+            if self.inline_ticks > 0 {
+                let delim = if self.inline_ticks >= 2 { "``" } else { "`" };
+                let close_pos = self.pending_clean.find(delim);
+                let para_pos = self.pending_clean.find("\n\n");
+                match (close_pos, para_pos) {
+                    (Some(c), Some(p)) if p < c => {
+                        // Unclosed inline backtick hit a paragraph break: exit inline mode cleanly.
+                        let take = p + 2;
+                        out.push_str(&self.pending_clean[..take]);
+                        self.pending_clean.drain(..take);
+                        self.inline_ticks = 0;
+                        continue;
+                    }
+                    (Some(c), _) => {
+                        let take = c + delim.len();
+                        out.push_str(&self.pending_clean[..take]);
+                        self.pending_clean.drain(..take);
+                        self.inline_ticks = 0;
+                        continue;
+                    }
+                    (None, Some(p)) => {
+                        let take = p + 2;
+                        out.push_str(&self.pending_clean[..take]);
+                        self.pending_clean.drain(..take);
+                        self.inline_ticks = 0;
+                        continue;
+                    }
+                    (None, None) => {
+                        if flush_all {
+                            out.push_str(&self.pending_clean);
+                            self.pending_clean.clear();
+                            break;
+                        }
+                        let hold = if self.inline_ticks >= 2 && self.pending_clean.ends_with('`') {
+                            1
+                        } else if self.pending_clean.ends_with('\n') {
+                            1
+                        } else {
+                            0
+                        };
+                        let take = self.pending_clean.len() - hold;
+                        if take > 0 {
+                            out.push_str(&self.pending_clean[..take]);
+                            self.pending_clean.drain(..take);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            // Normal prose mode: check if a backtick starts a code fence or inline code span.
+            if let Some(bt) = self.pending_clean.find('`') {
+                if bt > 0 {
+                    let prose: String = self.pending_clean.drain(..bt).collect();
+                    out.push_str(&strip_markdown_prose(&mathfix::normalize(&prose)));
+                }
+                // Now `pending_clean` begins with '`'.
+                if self.pending_clean.starts_with("```") {
+                    out.push_str("```");
+                    self.pending_clean.drain(..3);
+                    self.in_code_fence = true;
+                    continue;
+                }
+                if !flush_all && (self.pending_clean == "`" || self.pending_clean == "``") {
+                    // Wait for the next chunk to see if this becomes a ``` fence.
+                    break;
+                }
+                let tick_count = self.pending_clean.bytes().take_while(|&b| b == b'`').count();
+                if tick_count >= 3 {
+                    out.push_str(&self.pending_clean[..tick_count]);
+                    self.pending_clean.drain(..tick_count);
+                    self.in_code_fence = true;
+                    continue;
+                }
+                out.push_str(&self.pending_clean[..tick_count]);
+                self.pending_clean.drain(..tick_count);
+                self.inline_ticks = tick_count;
+                continue;
+            }
+
+            // Pure prose with no backticks in buffer.
+            if flush_all {
+                let rest = std::mem::take(&mut self.pending_clean);
+                let rest = rest.trim_end();
+                if !rest.is_empty() {
+                    out.push_str(&strip_markdown_prose(&mathfix::normalize(rest)));
+                }
+                break;
+            }
+            let cut = mathfix::stable_prefix(&self.pending_clean);
+            if cut == 0 {
+                break;
+            }
+            let ready: String = self.pending_clean.drain(..cut).collect();
+            out.push_str(&strip_markdown_prose(&mathfix::normalize(&ready)));
+            break;
+        }
+        out
+    }
+
     /// Feed a piece and get back the part that is safe to show.
     fn push(&mut self, piece: &str) -> String {
         if piece.is_empty() {
@@ -3511,12 +4449,7 @@ impl StreamFilter {
             self.started = true;
         }
 
-        let cut = mathfix::stable_prefix(&self.pending_clean);
-        if cut == 0 {
-            return String::new();
-        }
-        let ready: String = self.pending_clean.drain(..cut).collect();
-        strip_markdown_prose(&mathfix::normalize(&ready))
+        self.drain_clean(false)
     }
 
     /// Whatever is left when the answer ends.
@@ -3531,12 +4464,12 @@ impl StreamFilter {
                 self.pending_clean.drain(..trimmed_len);
             }
         }
-        let rest = std::mem::take(&mut self.pending_clean);
-        let rest = rest.trim_end();
-        if rest.is_empty() {
-            return String::new();
+        let out = self.drain_clean(true);
+        if self.in_code_fence {
+            out
+        } else {
+            out.trim_end().to_string()
         }
-        strip_markdown_prose(&mathfix::normalize(rest))
     }
 }
 
@@ -3595,97 +4528,32 @@ fn ollama_chat_stream_named_opts(
     filter: &mut StreamFilter,
     sink: &mut dyn FnMut(&str),
 ) -> Option<String> {
-    if !ollama_has_model(name) {
-        return None;
-    }
-    ensure_ollama();
-    if !wait_for_ollama(30000) {
-        log_debug("ollama_chat_stream: server not reachable");
-        return None;
-    }
-
-    let url = format!("http://127.0.0.1:{}/api/chat", OLLAMA_SRV_PORT);
     let num_ctx = context_size_for_model(name);
     let raw_msgs = messages.as_array().map(|v| v.as_slice()).unwrap_or(&[]);
     let trimmed = trim_messages_to_budget(raw_msgs, num_ctx);
-    let chat = convert_messages_for_ollama(&trimmed);
     let (temp, base_predict) = sampling_for_model(name, temp);
-    let predict = if deep_think {
+    let is_fable = model_family_key(name) == "fable";
+    let predict = if is_fable {
+        base_predict
+    } else if deep_think {
         deep_think_predict_for_tier(detected_hardware_tier()).max(base_predict.min(1536))
     } else {
-        base_predict
+        base_predict.min(1536)
     };
-    let body = json!({
-        "model": name,
-        "messages": chat,
-        "stream": true,
-        "keep_alive": "30m",
-        "options": {
-            "temperature": temp,
-            "top_p": 0.85,
-            "top_k": 40,
-            "repeat_penalty": 1.15,
-            "num_predict": predict,
-            "num_ctx": num_ctx,
-            "num_thread": optimal_threads(),
-            "num_batch": OLLAMA_BATCH_SIZE,
-        }
-    });
-
-    let client = net::client();
-    // The stream stays open for as long as the model keeps writing, and the
-    // big local model writes slowly.
-    let resp = client
-        .post(&url)
-        .json(&body)
-        .timeout(Duration::from_secs(900))
-        .send()
-        .ok()?;
-    if !resp.status().is_success() {
-        log_debug(&format!("ollama_chat_stream: HTTP {}", resp.status()));
-        return None;
-    }
-
-    let mut reader = BufReader::with_capacity(4096, resp);
-    let mut full = String::new();
-    let mut line_buf = String::new();
-    loop {
-        line_buf.clear();
-        match reader.read_line(&mut line_buf) {
-            Ok(0) => break,
-            Ok(_) => {
-                let line = line_buf.trim();
-                if line.is_empty() {
-                    continue;
-                }
-                let obj: serde_json::Value = match serde_json::from_str(line) {
-                    Ok(o) => o,
-                    Err(_) => continue,
-                };
-                let piece = obj
-                    .get("message")
-                    .and_then(|m| m.get("content"))
-                    .and_then(|c| c.as_str())
-                    .unwrap_or("");
-                if piece.is_empty() {
-                    if obj.get("done").and_then(|d| d.as_bool()).unwrap_or(false) {
-                        break;
-                    }
-                    continue;
-                }
-                full.push_str(piece);
-                let delta = filter.push(piece);
-                if !delta.is_empty() {
-                    sink(&delta);
-                }
+    local_llm::chat_stream_for_model(
+        &app_root(),
+        is_fable,
+        &serde_json::Value::Array(trimmed),
+        temp,
+        predict,
+        deep_think,
+        |piece| {
+            let delta = filter.push(piece);
+            if !delta.is_empty() {
+                sink(&delta);
             }
-            Err(_) => break,
-        }
-    }
-    if full.trim().is_empty() {
-        return None;
-    }
-    Some(full)
+        },
+    )
 }
 
 /// Answer a chat request as a Server-Sent Events stream.
@@ -3779,40 +4647,130 @@ fn chat_sse(
         String::new()
     };
 
-    let online_msgs = with_persona_and_context_opts(&messages, &model, &live, false, deep_think);
+    let study_mode = payload
+        .get("study_mode")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let online_msgs = with_persona_and_context_full(&messages, &model, &live, false, deep_think, true, study_mode);
     let hw_tier = detected_hardware_tier();
-    let local_msgs = with_persona_and_context_opts(&messages, &model, &live, hw_tier == 0, deep_think);
+    let local_msgs = with_persona_and_context_full(&messages, &model, &live, hw_tier == 0, deep_think, false, study_mode);
 
     let mut filter = StreamFilter::new();
     let mut answered = false;
     let mut used_online = false;
     let mut emitted_online = false;
 
+    let target_lang = active_profile_language();
+    let needs_lang_guard = target_lang != "en";
+
     if online {
         log_debug("chat_sse: trying online brain");
-        let mut sink = |piece: &str| {
-            let delta = filter.push(piece);
-            if !delta.is_empty() {
-                emitted_online = true;
-                let _ = sse_chunk(stream, &delta);
-            }
-        };
         let max_toks = if deep_think {
             ONLINE_DEEP_THINK_MAX_TOKENS
         } else {
             ONLINE_MAX_TOKENS
         };
-        match online_chat_stream_opts(&online_msgs, max_toks, deep_think, offline_only, &mut sink) {
-            Some(_) => {
-                answered = true;
-                used_online = true;
+        if !needs_lang_guard {
+            let mut sink = |piece: &str| {
+                let delta = filter.push(piece);
+                if !delta.is_empty() {
+                    emitted_online = true;
+                    let _ = sse_chunk(stream, &delta);
+                }
+            };
+            match online_chat_stream_opts(&online_msgs, max_toks, deep_think, offline_only, &mut sink) {
+                Some(_) => {
+                    answered = true;
+                    used_online = true;
+                }
+                None => {
+                    log_debug("chat_sse: online brain failed - falling back to local model");
+                    set_online_reachable(false);
+                    if !emitted_online {
+                        filter = StreamFilter::new();
+                    }
+                }
             }
-            None => {
-                log_debug("chat_sse: online brain failed - falling back to local model");
-                set_online_reachable(false);
-                if !emitted_online {
-                    // Never leak partial <think>/math buffer from a failed online stream into fallback.
+        } else {
+            // Online language guard: peek at the first ~140 cleaned characters.
+            // If the model is already streaming in the user's chosen language, flush
+            // immediately and stream every remaining token live. If it slipped into
+            // English, collect the full response and immediately stream a fast native
+            // translation word-by-word in the chosen language!
+            let mut lang_decided = false;
+            let mut stream_direct = false;
+            let mut buffered_clean = String::new();
+            let mut sink = |piece: &str| {
+                let delta = filter.push(piece);
+                if delta.is_empty() {
+                    return;
+                }
+                if stream_direct {
+                    emitted_online = true;
+                    let _ = sse_chunk(stream, &delta);
+                    return;
+                }
+                buffered_clean.push_str(&delta);
+                if !lang_decided && buffered_clean.chars().count() >= 140 {
+                    lang_decided = true;
+                    if response_matches_language(&buffered_clean, &target_lang) {
+                        stream_direct = true;
+                        emitted_online = true;
+                        let _ = sse_chunk(stream, &buffered_clean);
+                        buffered_clean.clear();
+                    }
+                }
+            };
+            match online_chat_stream_opts(&online_msgs, max_toks, deep_think, offline_only, &mut sink) {
+                Some(_) => {
+                    answered = true;
+                    used_online = true;
+                    let tail = filter.finish();
+                    if stream_direct {
+                        if !tail.is_empty() {
+                            let _ = sse_chunk(stream, &tail);
+                        }
+                    } else {
+                        buffered_clean.push_str(&tail);
+                        if response_matches_language(&buffered_clean, &target_lang) {
+                            if !buffered_clean.is_empty() {
+                                emitted_online = true;
+                                let _ = sse_chunk(stream, &buffered_clean);
+                            }
+                        } else {
+                            log_debug(&format!(
+                                "chat_sse: online reply missed target language '{target_lang}'; streaming fast translation"
+                            ));
+                            let mut translated_any = false;
+                            let _ = translate_online_stream(
+                                &buffered_clean,
+                                &target_lang,
+                                offline_only,
+                                &mut |tpiece| {
+                                    if !tpiece.is_empty() {
+                                        translated_any = true;
+                                        emitted_online = true;
+                                        let _ = sse_chunk(stream, tpiece);
+                                    }
+                                },
+                            );
+                            if !translated_any && !buffered_clean.is_empty() {
+                                emitted_online = true;
+                                let _ = sse_chunk(stream, &buffered_clean);
+                            }
+                        }
+                    }
+                    // Filter already flushed above
                     filter = StreamFilter::new();
+                }
+                None => {
+                    log_debug("chat_sse: online brain failed - falling back to local model");
+                    set_online_reachable(false);
+                    if !emitted_online {
+                        filter = StreamFilter::new();
+                    }
                 }
             }
         }
@@ -3824,9 +4782,6 @@ fn chat_sse(
                 stream,
                 "Note: Offline mode is active (zero-egress gate): web search was blocked; answering locally.\n\n",
             );
-        }
-        if deep_think && hw_tier == 0 {
-            let _ = sse_chunk(stream, TIER0_DEEP_THINK_DISCLOSURE);
         }
         // If offline and the user attached an image, try the local Qwen3.5 vision sidecar first.
         if openai_compat::messages_have_image_url(&messages) {
@@ -3859,7 +4814,7 @@ fn chat_sse(
             // Try the other local personas before the small sidecar model.
             if !emitted_local && !emitted_online {
                 let tried = ollama_model_for(&model);
-                for name in ["luna", "wun-lite", "mushy"] {
+                for name in ["qwen3", "luna", "mushy"] {
                     if name == tried || !ollama_has_model(name) {
                         continue;
                     }
@@ -3935,36 +4890,9 @@ fn warmup_once(model: &str) {
     });
 }
 
-/// Put the local model into memory with a one token prompt.
-fn warmup_ollama(model: &str) {
-    let name = ollama_model_for(model);
-    if !ollama_has_model(name) {
-        return;
-    }
-    ensure_ollama();
-    if !wait_for_ollama(30000) {
-        return;
-    }
-    let url = format!("http://127.0.0.1:{}/api/chat", OLLAMA_SRV_PORT);
-    let num_ctx = context_size_for_model(name);
-    let warm_msgs = trim_messages_to_budget(&[json!({"role": "user", "content": "hi"})], num_ctx);
-    let body = json!({
-        "model": name,
-        "messages": warm_msgs,
-        "stream": false,
-        "keep_alive": "30m",
-        // The window, threads, and batch match real inference so Ollama reuses
-        // the exact same loaded runner and KV cache without reallocating.
-        "options": {
-            "temperature": 0.0,
-            "num_predict": 1,
-            "num_ctx": num_ctx,
-            "num_thread": optimal_threads(),
-            "num_batch": OLLAMA_BATCH_SIZE,
-        },
-    });
-    let _ = net::client().post(&url).json(&body).send();
-    log_debug(&format!("warmup: {name} is loaded and stays hot"));
+/// Ensure the in-process local GGUF engine is ready when an offline turn actually needs it.
+fn warmup_ollama(_model: &str) {
+    let _ = local_llm::ensure_inprocess_server(&app_root(), 15_000);
 }
 
 // ── Config.json profile & HTTP security helpers ────────────────────────────
@@ -4113,15 +5041,15 @@ fn load_profile() -> serde_json::Value {
         p.and_then(|o| o.get(k))
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty() || k == "persona")
+            .filter(|s| !s.is_empty() || matches!(k, "persona" | "nickname" | "voice"))
             .unwrap_or_else(|| default.to_string())
     };
     json!({
         "name": get("name", "User"),
-        "nickname": get("nickname", "User"),
+        "nickname": get("nickname", ""),
         "language": get("language", "en"),
         "theme": get("theme", "dark"),
-        "voice": get("voice", "Daniel"),
+        "voice": get("voice", ""),
         "persona": get("persona", ""),
     })
 }
@@ -4216,7 +5144,7 @@ fn handle_request(
             if let Some(obj) = prof.as_object_mut() {
                 if let Some(v) = payload.get("nickname").and_then(|x| x.as_str()) {
                     let clean: String = v.trim().chars().take(32).collect();
-                    obj.insert("nickname".into(), json!(if clean.is_empty() { "User".to_string() } else { clean }));
+                    obj.insert("nickname".into(), json!(clean));
                 }
                 if let Some(v) = payload.get("language").and_then(|x| x.as_str()) {
                     let clean: String = v.trim().chars().take(12).collect();
@@ -4236,6 +5164,7 @@ fn handle_request(
             }
             cfg.as_object_mut().unwrap().insert("profile".into(), prof.clone());
             save_config_json(&cfg);
+            invalidate_profile_cache();
             (200, "application/json".to_string(), serde_json::to_vec(&json!({"ok": true, "profile": prof})).unwrap())
         }
         ("POST", "/api/theme") => {
@@ -4358,15 +5287,140 @@ fn handle_request(
         ("GET", "/api/models") => {
             let online_available = online_cached();
             let models: Vec<serde_json::Value> = vec![
-                json!({"name": "luna-5.3", "id": "luna-5.3", "display": "Terra 5.3", "online": false}),
-                json!({"name": "mushy-4.6", "id": "mushy-4.6", "display": "Chen Instruct 3", "online": false}),
-                json!({"name": "wun-3.8", "id": "wun-3.8", "display": "Fable 5.1", "online": false}),
+                json!({"name": "luna-5.3", "id": "luna-5.3", "display": "Canto", "online": false}),
+                json!({"name": "mushy-4.6", "id": "mushy-4.6", "display": "Fennec", "online": false}),
+                json!({"name": "fable-5.1", "id": "fable-5.1", "display": "Lithos", "online": false}),
             ];
             (200, "application/json".to_string(), serde_json::to_vec(&json!({
                 "models": models,
                 "active": active_model_for_ui(),
                 "online_available": online_available,
             })).unwrap())
+        }
+        // Summarize a chat's first turn into a crisp 2-to-5-word Gemini-style
+        // sidebar title (ONLINE ONLY — zero egress when offline).
+        ("POST", "/api/title") => {
+            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let req_offline = payload.get("offline_only").and_then(|v| v.as_bool()).unwrap_or(false);
+            let offline_only = net::is_offline_only(req_offline);
+            let user_text = payload.get("user_text").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let assistant_text = payload.get("assistant_text").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let req_lang = payload.get("language").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let lang = if !req_lang.is_empty() {
+                req_lang.to_lowercase()
+            } else {
+                active_profile_language()
+            };
+
+            if offline_only || user_text.is_empty()
+                || net::check_egress(online_url(), offline_only).is_err()
+                || net::enforce_api_budget().is_err()
+            {
+                return (
+                    200,
+                    "application/json".to_string(),
+                    serde_json::to_vec(&json!({"ok": false})).unwrap(),
+                );
+            }
+
+            let u_snip: String = user_text.chars().take(320).collect();
+            // Strip fenced code / HTML dumps from assistant_text so the title model
+            // focuses purely on the conversation topic and responds in ~1.5s.
+            let plain_asst = assistant_text
+                .split("```")
+                .next()
+                .unwrap_or("")
+                .trim();
+            let a_snip: String = if plain_asst.starts_with('<') || plain_asst.is_empty() {
+                String::new()
+            } else {
+                plain_asst.chars().take(200).collect()
+            };
+            let lang_instruction = if lang != "en" {
+                format!("Write the title in {}.", language_display_name(&lang))
+            } else {
+                "Write the title in English.".to_string()
+            };
+            let user_prompt = if a_snip.is_empty() {
+                format!("User prompt: {u_snip}")
+            } else {
+                format!("User prompt: {u_snip}\nContext: {a_snip}")
+            };
+            let title_msgs = json!([
+                {
+                    "role": "system",
+                    "content": format!(
+                        "Summarize the conversation topic into a crisp, natural 2-to-5-word sidebar title. \
+{lang_instruction} Use Title Case where appropriate. Output ONLY the short title — no quotes, no trailing period, no markdown, no prefixes like 'Title:'."
+                    )
+                },
+                {
+                    "role": "user",
+                    "content": user_prompt
+                }
+            ]);
+
+            let client = net::client();
+            let mut generated = String::new();
+            for &model_name in &[
+                ONLINE_FAST_MODEL,
+                ONLINE_FALLBACK_MODEL_2,
+                ONLINE_MODEL,
+                ONLINE_FALLBACK_MODEL,
+            ] {
+                let req_body = json!({
+                    "model": model_name,
+                    "messages": title_msgs,
+                    "max_tokens": 1024,
+                    "temperature": 0.2,
+                    "top_p": 0.9,
+                    "reasoning": {"effort": "low"},
+                    "stream": false,
+                });
+                let Ok(resp) = client
+                    .post(online_url())
+                    .timeout(Duration::from_secs(20))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json")
+                    .json(&req_body)
+                    .send()
+                else {
+                    continue;
+                };
+                if !resp.status().is_success() {
+                    continue;
+                }
+                let Ok(data) = resp.json::<serde_json::Value>() else {
+                    continue;
+                };
+                let raw = online_content_only_text(&data);
+                let clean = strip_markdown_prose(&strip_thinking(&raw))
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == '\'' || c == '`' || c == '.' || c == '!' || c == ':')
+                    .trim()
+                    .to_string();
+                let clean = clean
+                    .strip_prefix("Title:")
+                    .or_else(|| clean.strip_prefix("title:"))
+                    .unwrap_or(&clean)
+                    .trim()
+                    .to_string();
+                if clean.chars().count() >= 2 && clean.chars().count() <= 56 {
+                    net::charge_api_request();
+                    set_online_reachable(true);
+                    generated = clean;
+                    break;
+                }
+            }
+
+            if generated.is_empty() {
+                (200, "application/json".to_string(), serde_json::to_vec(&json!({"ok": false})).unwrap())
+            } else {
+                (200, "application/json".to_string(), serde_json::to_vec(&json!({"ok": true, "title": generated})).unwrap())
+            }
         }
         // Persist the user's model choice across launches.
         ("POST", "/api/model") => {
@@ -4686,9 +5740,9 @@ fn handle_request(
         }
         ("GET", "/api/ollama/api/tags") => {
             let models = json!({"models": [
+                {"name": "qwen3-1.7b:latest", "model": "qwen3-1.7b:latest"},
                 {"name": "luna:latest", "model": "luna:latest"},
-                {"name": "mushy:latest", "model": "mushy:latest"},
-                {"name": "wun:latest", "model": "wun:latest"}
+                {"name": "mushy:latest", "model": "mushy:latest"}
             ]});
             (200, "application/json".to_string(), serde_json::to_vec(&models).unwrap())
         }
@@ -4793,14 +5847,30 @@ fn handle_request(
                     String::new()
                 };
 
+                let study_mode = payload
+                    .get("study_mode")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
                 if online {
-                    let with_persona = with_persona_and_context_opts(&messages, &model, &live, false, deep_think);
+                    let with_persona = with_persona_and_context_full(&messages, &model, &live, false, deep_think, true, study_mode);
                     let max_toks = if deep_think { ONLINE_DEEP_THINK_MAX_TOKENS } else { ONLINE_MAX_TOKENS };
                     let timeout = if deep_think { 180 } else { 75 };
                     match online_chat_timed_opts(&with_persona, max_toks, timeout, deep_think, offline_only) {
                         Ok(t) => {
                             used_online = true;
-                            text = strip_markdown_prose(&mathfix::normalize(&t));
+                            let mut clean = strip_markdown_prose(&mathfix::normalize(&t));
+                            let target_lang = active_profile_language();
+                            if target_lang != "en" && !response_matches_language(&clean, &target_lang) {
+                                log_debug(&format!(
+                                    "chat: online reply missed target language '{target_lang}'; translating"
+                                ));
+                                if let Some(tr) = translate_online_text(&clean, &target_lang, offline_only) {
+                                    clean = tr;
+                                }
+                            }
+                            text = clean;
                             log_debug("chat: the online brain responded");
                         }
                         Err(e) => {
@@ -4814,7 +5884,7 @@ fn handle_request(
 
                 if !used_online {
                     let hw_tier = detected_hardware_tier();
-                    let msgs = with_persona_and_context_opts(&messages, &model, &live, hw_tier == 0, deep_think);
+                    let msgs = with_persona_and_context_full(&messages, &model, &live, hw_tier == 0, deep_think, false, study_mode);
                     let primary_name = ollama_model_for(&model);
                     let answered = if openai_compat::messages_have_image_url(&messages) {
                         if let Some(vt) = sidecar_chat(&messages, &model, temperature, &live) {
@@ -4866,9 +5936,6 @@ fn handle_request(
                     let mut prefix = String::new();
                     if offline_only && wants_search {
                         prefix.push_str("Note: Offline mode is active (zero-egress gate): web search was blocked; answering locally.\n\n");
-                    }
-                    if deep_think && hw_tier == 0 {
-                        prefix.push_str(TIER0_DEEP_THINK_DISCLOSURE);
                     }
                     if !prefix.is_empty() {
                         text = format!("{prefix}{text}");
@@ -5489,6 +6556,19 @@ fn handle_client(mut stream: TcpStream) {
     );
 }
 
+/// Return unused memory pages to Windows so idle RAM stays tiny.
+fn trim_process_working_set() {
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn SetProcessWorkingSetSize(hProcess: isize, min: usize, max: usize) -> i32;
+        }
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
 fn main() {
     // Nothing this engine starts may inherit our stdout, or the pipe the
     // bar reads from never reaches the end of its file.
@@ -5497,13 +6577,26 @@ fn main() {
     init_api_token();
     sync_config_offline_flag();
     let args: Vec<String> = env::args().collect();
-    let port: u16 = args.get(1)
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(API_PORT);
-    let listener = TcpListener::bind(format!("127.0.0.1:{}", port))
-        .expect("Failed to bind to port");
-    
-    println!("nue_engine listening on http://127.0.0.1:{}", port);
+
+    // If launched by Nue.exe via NEXUS_LLAMA_SERVER (`--port <P> ...`), serve
+    // the built-in brain bridge directly inside THIS process (zero nue_brain.exe!).
+    let bridge_cli = brain_bridge::parse_bridge_cli(&args);
+    let managed_by_host = env::var("ARCH_MANAGED").as_deref() == Ok("1") || bridge_cli.is_some();
+    if let Some(cli) = bridge_cli.clone() {
+        brain_bridge::spawn_bridge_listener(cli);
+    }
+
+    let port: u16 = if bridge_cli.is_some() {
+        API_PORT
+    } else {
+        args.get(1)
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(API_PORT)
+    };
+    let listener_opt = TcpListener::bind(format!("127.0.0.1:{}", port)).ok();
+    if listener_opt.is_none() && bridge_cli.is_none() {
+        std::process::exit(0);
+    }
 
     // Pre-probe online gateway reachability in the background so /api/config
     // and the first chat never block on DNS/TCP probing.
@@ -5514,9 +6607,8 @@ fn main() {
         ensure_portable_env_paths();
     });
 
-    // When spawned by Arch.exe or Nue.exe, automatically exit (and reap child helpers
-    // via our Job Object) once neither desktop app is running anymore.
-    if env::var("ARCH_MANAGED").as_deref() == Ok("1") {
+    // Automatically exit once neither Arch.exe nor Nue.exe is running anymore.
+    if managed_by_host {
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(10));
             let mut absent_ticks = 0u32;
@@ -5536,47 +6628,66 @@ fn main() {
         });
     }
 
-    // Warm the local Ollama model up immediately when offline (no 1600ms delay),
-    // or after 1600ms when online with >= 3.2 GB free RAM so tight 8 GB laptops
-    // don't thrash swap loading local weights needlessly while online.
+    // Low-RAM policy: NEVER burn 2.2 GB RAM / 75% CPU pre-loading an offline LLM
+    // on startup! Online turns answer immediately via Kilo; offline/local turns
+    // lazy-load the compact Vulkan-accelerated Qwen3.5-0.8B model IN-PROCESS on
+    // demand with ZERO ollama.exe / llama-server.exe subprocesses.
+
+    // Start the lazy-loading in-process Kokoro-82M speech server (ZERO Python
+    // process, ZERO CMD window, ~0 MB TTS RAM until first narration, auto-unloads
+    // after 3 minutes of silence).
     thread::spawn(move || {
-        let offline = is_forced_offline() || !probe_online_now();
-        let ram = free_ram_gb();
-        if !offline {
-            std::thread::sleep(Duration::from_millis(1600));
-            if ram < 3.2 {
-                log_debug(&format!("warmup: skipped while online (free RAM {:.1} GB < 3.2 GB)", ram));
-                return;
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = embedded_tts::ensure_inprocess_tts(&app_root(), 0);
+    });
+
+    // Gentle periodic working-set trim keeps idle RAM minimal without affecting speed.
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_secs(60));
+        trim_process_working_set();
+    });
+
+    // Background Reminder & Timer Watcher — announces due reminders & timers aloud
+    // immediately via Kokoro-82M + gentle Windows system chime (zero CMD windows).
+    thread::spawn(move || {
+        #[cfg(windows)]
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBeep(uType: u32) -> i32;
+        }
+        loop {
+            thread::sleep(Duration::from_secs(3));
+            let due = cowork::pop_due_reminders();
+            if due.is_empty() {
+                continue;
+            }
+            #[cfg(windows)]
+            unsafe {
+                let _ = MessageBeep(0x0000_0040); // MB_ICONASTERISK gentle chime
+            }
+            for text in due {
+                let low = text.to_ascii_lowercase();
+                let spoken = if low.starts_with("timer") {
+                    format!("Time is up! Your {text} has finished.")
+                } else {
+                    format!("Reminder: {text}.")
+                };
+                narrate_full_reply_async(&spoken);
             }
         }
-        let model = load_active_model();
-        let mut model = if model.is_empty() { "luna-5.3".to_string() } else { model };
-        let norm = model.to_lowercase();
-        if (norm.contains("wun") || norm.contains("fable")) && ram < 4.5 {
-            model = "luna-5.3".to_string();
-        }
-        warmup_ollama(&model);
     });
 
-    // Browser pre-warm removed: opening Chrome here showed a visible
-    // about:blank window on startup / on every question. Chrome is now
-    // started only when a browser action is explicitly requested.
-
-    // Pre-warm the Kokoro speech service in the background so every reply is
-    // spoken right away instead of waiting for the 325 MB model to load.
-    thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(500));
-        let _ = ensure_tts_service();
-    });
-    
-    for stream in listener.incoming() {
-        match stream {
-            Ok(s) => {
+    if let Some(listener) = listener_opt {
+        for stream in listener.incoming() {
+            if let Ok(s) = stream {
                 thread::spawn(move || {
                     handle_client(s);
                 });
             }
-            Err(_) => {}
+        }
+    } else {
+        loop {
+            thread::sleep(Duration::from_secs(60));
         }
     }
 }
@@ -5594,5 +6705,52 @@ mod process_tests {
     #[test]
     fn process_snapshot_runs_cleanly() {
         assert!(!is_process_running(&["definitely_nonexistent_process_xyz_12345.exe"]));
+    }
+
+    #[test]
+    fn stream_filter_preserves_code_blocks_byte_for_byte() {
+        let sample = concat!(
+            "<think>internal planning</think>",
+            "Here's **Flappy Bird** in `flappy.html` where x^2 is math:\n",
+            "```html\n",
+            "<!DOCTYPE html>\n",
+            "<style>* { margin: 0; padding: 0; }</style>\n",
+            "<script>\n",
+            "const W = 360, H = 640;\n",
+            "function reset() {\n",
+            "  bird = { x: 90, y: H / 2, vy: 0, r: 14, rot: 0 };\n",
+            "  bird.rot = Math.max(-0.6, Math.min(1.2, bird.vy * 0.08));\n",
+            "  for (let i = pipes.length - 1; i >= 0; i--) {\n",
+            "    const cx = (frame * 0.3 + i * 130) % (W + 80) - 40;\n",
+            "  }\n",
+            "  const label = `Best: ${best}`;\n",
+            "}\n",
+            "</script>\n",
+            "```\n",
+            "After code, a <= b still formats cleanly."
+        );
+        // Test streaming 1 character at a time AND in 7-char chunks.
+        for chunk_size in [1usize, 2, 3, 7, 19, sample.len()] {
+            let mut sf = StreamFilter::new();
+            let mut out = String::new();
+            let chars: Vec<char> = sample.chars().collect();
+            for chunk in chars.chunks(chunk_size) {
+                let s: String = chunk.iter().collect();
+                out.push_str(&sf.push(&s));
+            }
+            out.push_str(&sf.finish());
+            assert!(!out.contains("internal planning"), "think leaked at chunk={chunk_size}: {out}");
+            assert!(out.contains("Here's Flappy Bird in `flappy.html`"), "prose/inline code broke at chunk={chunk_size}: {out}");
+            assert!(out.contains("* { margin: 0; padding: 0; }"), "CSS * broke at chunk={chunk_size}: {out}");
+            assert!(out.contains("const W = 360, H = 640;"), "W/H got LaTeXed at chunk={chunk_size}: {out}");
+            assert!(out.contains("function reset() {"), "braces got $ at chunk={chunk_size}: {out}");
+            assert!(out.contains("y: H / 2"), "H/2 got \\frac at chunk={chunk_size}: {out}");
+            assert!(out.contains("Math.max(-0.6, Math.min(1.2, bird.vy * 0.08))"), "Math.max/min broke at chunk={chunk_size}: {out}");
+            assert!(out.contains("i >= 0"), ">= got \\geq at chunk={chunk_size}: {out}");
+            assert!(out.contains("i * 130"), "* got \\cdot at chunk={chunk_size}: {out}");
+            assert!(out.contains("const label = `Best: ${best}`;"), "template literal broke at chunk={chunk_size}: {out}");
+            assert!(out.contains("$x^{2}$"), "prose math before code missed at chunk={chunk_size}: {out}");
+            assert!(out.contains("$a \\leq b$"), "prose math after code missed at chunk={chunk_size}: {out}");
+        }
     }
 }

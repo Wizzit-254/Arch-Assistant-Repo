@@ -5,6 +5,9 @@ members = [
     "nue_secure",
     "nue_brain",
     "nue_automation",
+    "nue_helper",
+    "nue_tts",
+    "nue_updater",
 ]
 resolver = "2"
 

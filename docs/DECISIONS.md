@@ -1,47 +1,29 @@
 # Architecture & Product Decisions
 
-This document records non-negotiable owner product decisions, scope boundaries, architectural choices, and known blockers for the Arch & Nue Assistant suite.
+This document records core architectural choices, product scope boundaries, and engineering trade-offs for **Arch** and **Nue**.
 
-## 1. Preserved Arch UI & Product Decisions
+## 1. Core Design Philosophy
 
-- **Dark colour scheme:** Arch retains its dark-mode UI palette across all views.
-- **Swirl SVG logo:** The Arch swirl SVG logo spins **only** when the sidebar is opened.
-- **"Thinking..." indicator:** The assistant's "Thinking..." indicator is preserved as designed.
-- **Reply action buttons:** Only **Copy** and **Narrate** buttons appear under assistant replies.
-- **Voice & Narration:** `fish.audio` voice IDs remain hidden in the UI; Arch's existing voice and Narrate functionality is preserved untouched.
-- **Agent tab:** The Agent tab preserves the Arch colour palette and swirl logo.
+- **Offline-first, zero-egress capable:** Every study workflow in Arch and core voice/screen workflow in Nue runs completely offline on standard student laptops (8 GB RAM, CPU-only, no discrete GPU). When Offline-Only Mode is active, `src/nue_engine/src/net.rs` blocks all outbound network requests at the Rust layer.
+- **Beyond the right answer:** Arch integrates native pedagogical skills (`socratic-tutor`, `misconception-diagnostic`, `prerequisite-check`) alongside rigorous reasoning skills (`maths-olympiad`, `anti-hallucination`, `scientific-critical-thinking`, `explicit-iteration`, `verification-rigoureuse`) directly inside the prompt orchestration layer so students build durable understanding rather than copying instant answers.
+- **100% transparent open-weight models:** Arch and Nue do not claim to have pre-trained foundation LLMs from scratch. They run well-tested open-weight Apache-2.0 / CC-BY-4.0 models locally via native `llama.cpp` and ONNX Runtime, differentiated through custom Rust orchestration, pedagogy, disk-footprint engineering, safety gates, and UI/UX.
 
-## 2. Preserved Nue UI & Hard Voice Scope Boundary
+## 2. Model Tier Architecture & Disk-Footprint Trade-Off
 
-- **Nue-only voice stack:** Moonshine 123M STT, Kokoro-82M TTS, and DSP/VAD/AEC audio processing are strictly **Nue-only**.
-- **Hard boundary:** Never install, configure, or route Moonshine STT or Kokoro TTS into Arch. Arch voice/Narrate remains untouched.
-- **Nue UI:** Compact HeyNixi-inspired obsidian floating pill/notch (`272×66` resting, expands smoothly to `452×480`) with animated mascot face, icon-only controls (Mic, Dictate, Expand, Settings), grouped 10-voice Kokoro-82M picker in Settings, and Stop/Tier-3 safety controls.
-- **Plain-English output:** Both Arch and Nue (online and offline) instruct models and sanitize prose to avoid raw Markdown asterisks (`**`, `*`) and `###` headings while preserving fenced code blocks and LaTeX math.
-- **Arch multimodal images & file chips:** Attached/pasted/dropped images read via `DataURL` and render as clean `<img>` thumbnails (with lightbox zoom), forwarded as multimodal `image_url` payloads to online vision (`nvidia/nemotron-3.5-super-vl:free`) and offline vision/Windows OCR; non-image files render cleanly as Antigravity-style pinned file chips at the top of user messages and composers.
+- **Canto (Fast):** Backed by `Qwen3-1.7B-Q4_K_M.gguf` (`1.11 GB`, `unsloth/Qwen3-1.7B-GGUF:Q4_K_M`, Apache-2.0) running in-process via `ncore-server-impl.dll` (`llama.cpp`, port `11435`). Optimized for rapid concept checks, summaries, and everyday study.
+- **Fennec (Reliable / Medium Thinking):** Intentionally shares `Qwen3-1.7B-Q4_K_M.gguf` weights with Canto while applying a deeper analytical multi-step system protocol and higher token budget. **Trade-off rationale:** Sharing weights saves ~1.1 GB of disk space and avoids double-loading RAM on 8 GB student laptops, keeping the entire standalone Arch installer under `2.0 GiB`.
+- **Lithos (High Thinking):** Backed by `Lithos-Math-1.5B.gguf` (`896 MB`, `Qwen/Qwen2.5-Math-1.5B-Instruct` IQ4_XS via `bartowski`, Apache-2.0) launched lazily as a managed `nue_vision.exe` (`llama.cpp`) sidecar on port `11437`. Automatically reaped after **180 seconds (3 minutes)** of inactivity (`src/nue_engine/src/local_llm.rs`) to reclaim ~1.1 GB RAM.
+- **Nue Local Vision & Speech:** `Qwen3.5-0.8B-Q4_K_S.gguf` (`505 MB`) + on-demand `Qwen3.5-0.8B-mmproj-F16.gguf` (`205 MB`, idle-reaped after 180s) + **Parakeet TDT 0.6B v3** INT8 ONNX STT + **Silero VAD** + **Kokoro-82M v1.0** ONNX TTS.
 
-## 3. Spotless Preservation
+## 3. Hard Voice Scope Boundary & UI Decisions
 
-- `src/nue_engine/src/spotify.rs` (Spotless playback integration) must remain **completely untouched**.
+- **Nue-only voice stack:** Parakeet STT, Silero VAD, and Kokoro-82M TTS belong strictly to **Nue**. Arch keeps its lightweight independent interface.
+- **Restrained academic visual identity:** Arch uses warm-charcoal dark mode and warm-stone light mode with bundled Computer Modern / Inter / Source Serif 4 / MathJax typography (no generic neon/purple AI clichés).
+- **Electron security hardening (`Arch/Arch.exe`):** Hardened with `RunAsNode=Disabled`, `EnableNodeOptionsEnvironmentVariable=Disabled`, `EnableNodeCliInspectArguments=Disabled`, `OnlyLoadAppFromAsar=Enabled`, and `EnableCookieEncryption=Enabled`.
+- **Media integration preservation:** `src/nue_engine/src/spotify.rs` remains untouched for optional user media playback.
 
-## 4. Core Architecture Decision
+## 4. Safety, Security & Updates
 
-- **Frontend + Backend split:** Retain Electron (`Arch/`) + native Rust workspace (`src/` containing `nue_engine`, `nue_brain`, `nue_automation`, `nue_secure`, `nue_system`) compiled to `backend/*.exe`.
-- **Offline gate & security:** Enforce a central zero-egress Offline gate (`src/nue_engine/src/net.rs`) when offline mode is active, DPAPI-encrypted secret storage (`nue_secure`), deterministic Tier 0–3 + Blocked action policy (`src/nue_engine/src/policy.rs`) with >= 3-second Tier 3 confirmation pause and append-only size-rotated JSONL audit log, and typed tool schemas for workspace, automation, and system operations.
-- **GitHub Skills section removed:** Per explicit owner instruction, the GitHub Skills tab/pane and its unused JS handlers were removed from `Arch/index.html` (`#settingsModal`).
-- **Electron fuses hardened (`Arch/Arch.exe`):** Flipped `RunAsNode=off`, `EnableNodeOptionsEnvironmentVariable=off`, `EnableNodeCliInspectArguments=off`, `OnlyLoadAppFromAsar=on`, and `EnableCookieEncryption=on` via `@electron/fuses`. `EnableEmbeddedAsarIntegrityValidation` remains `Disabled` on standalone fuse-flipping because Windows PE `ElectronAsar` integrity header embedding requires a full `@electron/packager` / `electron-builder` repack; turning it on without the PE integrity resource causes Electron to abort on launch.
-- **Zero new runtime dependencies:** All v1.3 features (answer policy, Deep Think, zero-egress gate, workspace indexing/diffs/checkpoints, diagnostics/reversible optimization, policy engine, audit logging) were implemented with zero new Rust crates or npm runtime dependencies.
-
-## 5. Implementation Status Matrix (v1.3)
-
-| Area | Status | Notes / Evidence |
-| --- | --- | --- |
-| Repo protection, baseline tag & docs | `DONE-VERIFIED` | Tag `baseline-20261220`, branch `work/v1.3-upgrade`, `.gitignore`, `docs/DECISIONS.md`, `docs/DEPENDENCIES.md` |
-| Arch answer quality, Deep Think, zero-egress gate, hardware tiers & 50-prompt eval | `DONE-VERIFIED` | `prompts/answer-policy.md`, `models.json`, `net.rs`, `main.rs`, `openai_compat.rs`, `tests/answer-eval/run_eval.py --dry-run` |
-| Remove GitHub Skills section from Arch UI | `DONE-VERIFIED` | Removed from `Arch/index.html` `#settingsModal` |
-| Arch Agent workspace, multi-folder/file pinning, incremental index, diffs/rollback, Agent Manager & 10-task coding eval | `DONE-VERIFIED` | `workspace.rs`, `cowork.rs`, `Arch/main.js`, `Arch/preload.js`, `Arch/index.html`, `tests/coding-eval/run_coding_eval.py --dry-run` |
-| Windows read-only diagnostics & safe reversible optimization + undo journal | `DONE-VERIFIED` | `optimize.rs`, `main.rs`, `Arch/index.html`, unit-tested critical-process denylist & rollback journal |
-| Deterministic safety policy (Tier 0–3 + Blocked), >=3s Tier 3 pause, prompt-injection defence & JSONL audit log | `DONE-VERIFIED` | `policy.rs`, `cowork.rs`, `main.rs`, unit-tested redaction, rotation, loop guard & delay gate |
-| Release backend build, `app.asar` repack & Electron fuse hardening | `DONE-VERIFIED` | `backend/*.exe` built from workspace, `Arch/resources/app.asar` repacked, 5 fuses hardened on `Arch/Arch.exe` |
-| Nue first-party Python app (`src/nue_app/`), HeyNixi floating pill UI, Online (Kilo Code) + Offline (Ollama) LLM + desktop actions, Moonshine 123M stutter-tolerant punctuated STT & Kokoro-82M 10-voice instant TTS | `DONE-VERIFIED` | Frozen `Nue/Nue.exe` (`--self-test` 8/8 PASS, live GUI + auto-engine launch PASS), live online Kilo (`2.89s`) & offline `luna` verified, offline voice eval PASS (clean WER `3.7%`, noisy `0.0–1.8%`) |
-| macOS desktop `.dmg` installer & iOS SwiftUI companion CI verification | `DONE-VERIFIED (unsigned)` | GitHub Actions run `50635097094` on `macos-15` PASSED both `verify-ios-source` and `build-macos-dmg`, publishing `ArchAssistant-3.1.0-macOS-arm64.dmg` (`237.3 MB`) to GitHub Release `v3.1.0`. Apple Developer ID signing/notarization remains blocked without Apple certificates. |
-| Website (`arch-ai.co.ke`) updated source & DirectAdmin deployment | `PARTIAL (Awaiting DirectAdmin sign-in)` | Confirmed canonical domain `arch-ai.co.ke`; updated `website/index.html` with v3.1.0 Windows installer & macOS `.dmg` download links; awaiting user sign-in on DirectAdmin (`https://serv3.shujaahost.co.ke:2222/evo/login`) for final upload. |
+- **Secrets:** Optional online gateway credentials are encrypted with Windows DPAPI via `nue_secure.exe` and never stored in source, config files, logs, or installers.
+- **Deterministic safety policy (`src/nue_engine/src/policy.rs`):** Tier 0–3 + Blocked action gating with confirmation pauses and append-only JSONL audit logging.
+- **Safe atomic updater (`backend/updater.exe`):** Standalone Rust binary bundled in both Arch and Nue installers. Checks `updates.json` manifest with automatic HTTP `HEAD` (`ETag`/`Last-Modified`/`Content-Length`) fallback, downloads and verifies PE header + size + optional SHA-256 *before* touching the existing install, self-relocates to `%TEMP%` to avoid Windows file-lock `Access Denied` errors, preserves user data/models/chats/skills, and rolls back automatically on failure.

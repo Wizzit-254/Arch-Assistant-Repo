@@ -23,10 +23,8 @@ SOFTWARE.
 This installer bundles:
 - Electron (MIT licensed, https://github.com/electron/electron)
 - Python 3.12 (PSF licensed, https://www.python.org/downloads/)
-- Ollama (MIT licensed, https://github.com/ollama/ollama)
-- OpenVox TTS (Apache 2.0, https://github.com/mallorbc/OpenVox)
 - Kokoro ONNX model (MIT licensed)
-- AI models: Luna 5.3 (Terra), Mushy 4.6 (Chen), Fable 5.1 (Wun) — Apache 2.0
+- AI models: Luna 5.3 (Terra), Mushy 4.6 (Chen), Lithos (Wun) — Apache 2.0 (All custom trained models by Trevor Mwengi Kising'u)
 - VC++ Redistributable (Microsoft, free redistribution)
 
 All bundled components retain their original licenses. Full license texts

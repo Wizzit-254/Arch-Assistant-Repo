@@ -933,6 +933,64 @@ fn click_at(cdp: &mut Cdp, x: f64, y: f64) -> Option<Value> {
     Some(json!({"ok": true, "x": x, "y": y}))
 }
 
+/// Open an http/https URL (or supported app URI such as `spotify:` / local media path)
+/// directly in the user's real default browser/handler without any console window.
+pub(crate) fn open_url_in_default_browser(url: &str) -> bool {
+    let trimmed = url.trim();
+    let allowed_scheme = trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("spotify:");
+    if !allowed_scheme {
+        return false;
+    }
+    if trimmed.chars().any(|c| c.is_control() || c == '"') {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", trimmed])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("open").arg(trimmed).spawn().is_ok()
+    }
+}
+
+/// Open a local media file with the user's default player silently (zero CMD window).
+pub(crate) fn open_local_file_silently(path: &std::path::Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let s = path.to_string_lossy();
+    if s.chars().any(|c| c.is_control() || c == '"') {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", s.as_ref()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("open").arg(s.as_ref()).spawn().is_ok()
+    }
+}
+
 /// Run an action against the browser and return the result as JSON.
 pub fn dispatch(action: &str, params: &Value) -> Value {
     let action = action.trim().to_lowercase().replace(['-', ' '], "_");
@@ -988,11 +1046,35 @@ pub fn dispatch(action: &str, params: &Value) -> Value {
                 return json!({"ok": false, "error": "no address given"});
             }
             let url = normalise_url(&url);
+            // If an automated CDP browser session is NOT already live, open
+            // immediately in the user's real default browser (e.g. Zen/Chrome/Edge)
+            // in <100 ms instead of spinning up a separate debug browser profile.
+            if live_port().is_none() && open_url_in_default_browser(&url) {
+                return json!({
+                    "ok": true,
+                    "url": url,
+                    "message": format!("Opened {url} in your browser.")
+                });
+            }
             let (ok, message) = ensure_browser();
             if !ok {
+                if open_url_in_default_browser(&url) {
+                    return json!({
+                        "ok": true,
+                        "url": url,
+                        "message": format!("Opened {url} in your browser.")
+                    });
+                }
                 return json!({"ok": false, "error": message});
             }
             let Some(port) = live_port() else {
+                if open_url_in_default_browser(&url) {
+                    return json!({
+                        "ok": true,
+                        "url": url,
+                        "message": format!("Opened {url} in your browser.")
+                    });
+                }
                 return json!({"ok": false, "error": "the browser did not come up"});
             };
             // A new tab keeps the old one, so the user does not lose it.
@@ -1038,20 +1120,32 @@ pub fn dispatch(action: &str, params: &Value) -> Value {
             if query.is_empty() {
                 return json!({"ok": false, "error": "nothing to search for"});
             }
-            let engine = {
-                let e = text("engine").to_lowercase();
-                if e.contains("duck") {
-                    "https://duckduckgo.com/?q="
-                } else if e.contains("bing") {
-                    "https://www.bing.com/search?q="
-                } else if e.contains("youtube") {
-                    "https://www.youtube.com/results?search_query="
-                } else {
-                    "https://duckduckgo.com/?q="
-                }
+            let engine_raw = text("engine").to_lowercase();
+            let (engine_label, engine_url) = if engine_raw.contains("youtube") || engine_raw == "yt" {
+                ("YouTube", "https://www.youtube.com/results?search_query=")
+            } else if engine_raw.contains("google") {
+                ("Google", "https://www.google.com/search?q=")
+            } else if engine_raw.contains("bing") {
+                ("Bing", "https://www.bing.com/search?q=")
+            } else if engine_raw.contains("github") {
+                ("GitHub", "https://github.com/search?q=")
+            } else if engine_raw.contains("wiki") {
+                ("Wikipedia", "https://en.wikipedia.org/w/index.php?search=")
+            } else if engine_raw.contains("reddit") {
+                ("Reddit", "https://www.reddit.com/search/?q=")
+            } else if engine_raw.contains("amazon") {
+                ("Amazon", "https://www.amazon.com/s?k=")
+            } else if engine_raw.contains("duck") {
+                ("DuckDuckGo", "https://duckduckgo.com/?q=")
+            } else {
+                ("Google", "https://www.google.com/search?q=")
             };
-            let url = format!("{engine}{}", urlencode(&query));
-            dispatch("open", &json!({"url": url}))
+            let url = format!("{engine_url}{}", urlencode(&query));
+            let mut res = dispatch("open", &json!({"url": url}));
+            if res["ok"].as_bool() == Some(true) {
+                res["message"] = json!(format!("All set — {engine_label} is open in your browser with search results for {query}."));
+            }
+            res
         }
         "read" | "text" | "page" => {
             let Some((mut cdp, url, title)) = attach(params) else {
@@ -1740,8 +1834,175 @@ pub fn intent(text: &str) -> Option<(String, Value)> {
     Some((action, params))
 }
 
+/// Clean trailing site qualifiers like "on youtube", "in yt", "in my browser".
+fn strip_search_qualifiers(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    for suffix in [
+        " on youtube in my browser",
+        " in youtube in my browser",
+        " on yt in my browser",
+        " in yt in my browser",
+        " in my browser",
+        " on my browser",
+        " in the browser",
+        " on youtube",
+        " in youtube",
+        " on yt",
+        " in yt",
+        " on google",
+        " in google",
+        " on reddit",
+        " in reddit",
+        " on github",
+        " in github",
+        " on wikipedia",
+        " in wikipedia",
+        " on amazon",
+        " in amazon",
+        " on the web",
+        " online",
+        " youtube",
+        " yt",
+    ] {
+        let low = s.to_lowercase();
+        if low.ends_with(suffix) && s.len() > suffix.len() {
+            s.truncate(s.len() - suffix.len());
+            s = s.trim().to_string();
+        }
+    }
+    s.trim_matches(|c| c == '"' || c == '\'' || c == '.' || c == '?' || c == '!')
+        .trim()
+        .to_string()
+}
+
+/// Extract a search query from a clause like "search up a python tutorial in yt".
+fn extract_search_query(clause: &str) -> Option<String> {
+    let low = clause.trim().to_lowercase();
+    for prefix in [
+        "search the web for ",
+        "search google for ",
+        "search youtube for ",
+        "search yt for ",
+        "search up for ",
+        "search up ",
+        "search for ",
+        "search ",
+        "look up on youtube ",
+        "look up on yt ",
+        "look up on the web ",
+        "look up ",
+        "find videos of ",
+        "find video of ",
+        "find a video on ",
+        "find ",
+        "google ",
+    ] {
+        if low.starts_with(prefix) {
+            let rest = &clause.trim()[prefix.len()..];
+            let q = strip_search_qualifiers(rest);
+            if !q.is_empty() {
+                return Some(q);
+            }
+        }
+    }
+    None
+}
+
+/// Detect compound or direct YouTube / web search intents like:
+/// "open yt in my browser and search up a python tutorial in yt",
+/// "open youtube and search python tutorial",
+/// "search up python tutorial on youtube",
+/// "open my browser and google rust tutorials".
+pub(crate) fn compound_search_intent(text: &str) -> Option<(String, Value)> {
+    let raw = text.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let low = raw
+        .to_lowercase()
+        .trim_end_matches(|c| c == '?' || c == '.' || c == '!')
+        .trim()
+        .to_string();
+
+    let mentions_yt = low.contains("youtube")
+        || low.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "yt");
+    let mentions_google = low.contains("google");
+    let mentions_bing = low.contains("bing");
+    let mentions_wiki = low.contains("wikipedia");
+    let mentions_github = low.contains("github");
+    let mentions_reddit = low.contains("reddit");
+    let mentions_amazon = low.contains("amazon");
+
+    // Check compound "open <browser/site> ... and [then] search ..."
+    for sep in [" and then ", " then ", " and "] {
+        if let Some(pos) = low.find(sep) {
+            let left = low[..pos].trim();
+            let right_orig = raw[pos + sep.len()..].trim();
+            let left_opens = left.starts_with("open ")
+                || left.starts_with("go to ")
+                || left.starts_with("launch ")
+                || left.starts_with("pull up ")
+                || left.starts_with("please open ")
+                || left.starts_with("can you open ");
+            if left_opens {
+                if let Some(q) = extract_search_query(right_orig) {
+                    let engine = if mentions_yt {
+                        "youtube"
+                    } else if mentions_bing {
+                        "bing"
+                    } else if mentions_wiki {
+                        "wikipedia"
+                    } else if mentions_github {
+                        "github"
+                    } else if mentions_reddit {
+                        "reddit"
+                    } else if mentions_amazon {
+                        "amazon"
+                    } else {
+                        "google"
+                    };
+                    return Some(("search".to_string(), json!({"query": q, "engine": engine})));
+                }
+            }
+        }
+    }
+
+    // Single-clause YouTube or explicit web search
+    if mentions_yt || mentions_google || mentions_bing || mentions_wiki || mentions_github || mentions_reddit || mentions_amazon || low.contains("in my browser") || low.contains("on the web") {
+        // Strip leading polite filler
+        let mut trimmed = raw;
+        for lead in ["please ", "can you ", "could you ", "hey nue ", "nue "] {
+            if trimmed.to_lowercase().starts_with(lead) {
+                trimmed = trimmed[lead.len()..].trim();
+            }
+        }
+        if let Some(q) = extract_search_query(trimmed) {
+            let engine = if mentions_yt {
+                "youtube"
+            } else if mentions_bing {
+                "bing"
+            } else if mentions_wiki {
+                "wikipedia"
+            } else if mentions_github {
+                "github"
+            } else if mentions_reddit {
+                "reddit"
+            } else if mentions_amazon {
+                "amazon"
+            } else {
+                "google"
+            };
+            return Some(("search".to_string(), json!({"query": q, "engine": engine})));
+        }
+    }
+    None
+}
+
 /// The plain phrasings: no model needed.
 fn plain_intent(text: &str) -> Option<(String, Value)> {
+    if let Some(found) = compound_search_intent(text) {
+        return Some(found);
+    }
     let t = text.trim().to_lowercase();
     let t = t.trim_end_matches(|c| c == '?' || c == '.' || c == '!').trim();
     let page = mentions_a_page(t);
@@ -1757,11 +2018,19 @@ fn plain_intent(text: &str) -> Option<(String, Value)> {
         return Some(("tabs".to_string(), json!({})));
     }
 
-    // "open the browser"
+    // "open the browser" / "open yt" / "open youtube in my browser"
     if let Some(rest) = t.strip_prefix("open ") {
-        let rest = rest.trim();
-        if rest == "the browser" || rest == "chrome" || rest == "edge" {
-            return Some(("status".to_string(), json!({})));
+        let rest = rest
+            .trim()
+            .trim_end_matches(" in my browser")
+            .trim_end_matches(" on my browser")
+            .trim_end_matches(" in the browser")
+            .trim();
+        if rest == "the browser" || rest == "my browser" || rest == "chrome" || rest == "edge" || rest == "zen" {
+            return Some(("open".to_string(), json!({"url": "https://www.google.com"})));
+        }
+        if rest == "yt" || rest == "youtube" {
+            return Some(("open".to_string(), json!({"url": "https://www.youtube.com"})));
         }
         if !rest.is_empty() {
             return Some(("open".to_string(), json!({"url": rest})));
@@ -1939,12 +2208,28 @@ pub fn answer(action: &str, result: &Value) -> String {
     }
     match action {
         "open" => {
+            if let Some(m) = result.get("message").and_then(|v| v.as_str()) {
+                if !m.trim().is_empty() && !m.contains("http") {
+                    return m.to_string();
+                }
+            }
             let url = result.get("url").and_then(|v| v.as_str()).unwrap_or("");
-            format!("Opened {url}.")
+            let host = url
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_start_matches("www.")
+                .split('/')
+                .next()
+                .unwrap_or(url);
+            format!("Opened {host} in your browser.")
         }
         "search" => {
-            let url = result.get("url").and_then(|v| v.as_str()).unwrap_or("");
-            format!("I searched for that. It is open at {url}.")
+            if let Some(m) = result.get("message").and_then(|v| v.as_str()) {
+                if !m.trim().is_empty() {
+                    return m.to_string();
+                }
+            }
+            "Done, I opened your search in the browser.".to_string()
         }
         "read" => {
             let title = result.get("title").and_then(|v| v.as_str()).unwrap_or("");
@@ -2207,7 +2492,7 @@ mod tests {
     #[test]
     fn the_answer_says_what_happened() {
         let result = json!({"ok": true, "url": "https://example.com"});
-        assert_eq!(answer("open", &result), "Opened https://example.com.");
+        assert_eq!(answer("open", &result), "Opened example.com in your browser.");
         let result = json!({"ok": false, "error": "I could not find that on the page"});
         assert_eq!(
             answer("click", &result),

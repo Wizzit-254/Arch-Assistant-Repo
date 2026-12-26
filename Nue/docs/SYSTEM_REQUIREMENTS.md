@@ -1,16 +1,21 @@
 # Nue System Requirements
 
-**Release target:** Windows 10 (2004+) / Windows 11 (64-bit).
+**Target platform:** Windows 10 / Windows 11 (64-bit x86-64)
 
-## Required
-- 64-bit Windows 10 or Windows 11
-- Working microphone accessible to desktop applications
-- Intel Core i3 (12th gen or equivalent) or newer, 8 GB RAM minimum (16 GB recommended)
-- ~1.2 GB free disk space (includes pre-installed Qwen3.5-0.8B text & vision, Moonshine 123M STT, and Kokoro-82M TTS)
-- Standard non-administrator user account (no persistent elevation required)
+## Minimum Requirements
 
-## Pre-Installed Offline Stack (Zero Extra Downloads Required)
-- **Local AI:** Qwen3.5-0.8B (Q4_K_S) + Qwen3.5-0.8B vision projector (`mmproj`) running on Vulkan GPU or CPU
-- **Offline Speech-to-Text:** Parakeet TDT 0.6B v3 (int8 ONNX via `onnx_asr`, restored from E: backup)
-- **Offline Text-to-Speech:** Kokoro-82M (int8 ONNX) with 10 built-in English voices
-- **Online Enhancement:** Automatic Kilo Code online gateway when Wi-Fi is connected (can be disabled via Offline-Only Mode)
+- **OS:** Windows 10 (64-bit) or Windows 11 (64-bit)
+- **CPU:** Dual-core x64 CPU with AVX2 support (tested on Intel Core i3-1215U, no dedicated GPU required)
+- **RAM:** 8 GB RAM recommended (local Qwen3.5-0.8B vision sidecar auto-unloads after 180s idle to stay friendly on 8 GB student laptops)
+- **Disk Space:** ~1.7 GB for the standalone installer (`NueSetup-x64.exe`), ~3.2 GB free during installation and staging
+- **Audio:** Standard microphone for voice commands and dictation
+- **Permissions:** Standard non-administrator user account (installs per-user by default under `%LOCALAPPDATA%\Programs\Nue`)
+
+## Optional
+
+- **Internet access:** Only needed for optional online model escalation, web lookups, or checking for updates via `updater.exe`. Core voice, dictation, and local vision run 100% offline.
+- **No developer toolchains required:** The standalone installer bundles a self-contained portable Python 3.12 runtime, Microsoft VC++ redistributable, Rust backend binaries, and all local AI/speech weights.
+
+## Not Currently Supported
+
+- macOS, Linux, Windows on ARM, and 32-bit Windows (Nue relies on Windows UI Automation and Win32 APIs).

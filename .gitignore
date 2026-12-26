@@ -1,19 +1,22 @@
-# Multi-GB model weights & model blobs
-ollama/models/
-Nue/runtime/models/
-Nue/runtime/vision/
+# Multi-GB model weights, blobs & runtime packages
+ollama/
+Nue/runtime/
+Nue/_internal/
 *.gguf
 *.onnx
 *.bin
+*.dmg
 
-# Ollama runtime binaries
-ollama/ollama.exe
-ollama/lib/
+# Compiled Windows installers & large release binaries (GitHub 100 MB limit)
+*.exe
+*.msi
+*.dll
+*.pyd
+*.pak
+*.dat
+*.lnk
 
-# Nue precompiled Nuitka / Python runtime binaries & DLLs
-Nue/*.exe
-Nue/*.dll
-Nue/*.pyd
+# Nue precompiled runtime libraries
 Nue/onnx_asr/
 Nue/onnxruntime/
 Nue/ctranslate2/
@@ -39,24 +42,30 @@ Nue/winrt/
 Nue/yaml/
 Nue/zstandard/
 
-# Arch precompiled Electron binaries & packed asar
-Arch/*.exe
-Arch/*.dll
-Arch/*.pak
-Arch/*.bin
-Arch/*.dat
+# Arch precompiled Electron runtime & packed asar
 Arch/locales/
 Arch/resources/app.asar
 Arch/node_modules/
+Arch/chats.json
+node_modules/
 
-# Rust build artifacts & compiled backend executables
+# Rust & Python build artifacts / caches
 src/target/
-backend/*.exe
 backend/*.port
+**/__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
 
-# Secrets, runtime state & logs
+# Secrets, local user config, runtime state & logs
+Config.json
 setup/online_bootstrap_key.txt
 Nue/secure/
 Nue/memory/
 .env
+.env.*
 *.log
+*.tmp
+*.sqlite
+*.db

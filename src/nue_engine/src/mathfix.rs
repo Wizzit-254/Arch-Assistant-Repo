@@ -569,7 +569,21 @@ fn scan_at(chars: &[char], i: usize, final_text: bool) -> Found {
         || (!ops.is_empty() && (has_digit || greek || relation || short_fraction))
         || (ops.is_empty() && greek);
 
-    if !is_math {
+    // Specs, units and compound words are prose, not maths: "8GB/16GB",
+    // "4GB-8GB", "2.5-inch", "Wi-Fi 6/6E". A digit glued to letters, or a real
+    // word (3+ letters) as a term, means this is text.
+    let slice: Vec<char> = chars[i..i + len].to_vec();
+    let glued_unit = slice.windows(3).any(|w| {
+        w[0].is_ascii_digit() && w[1].is_alphabetic() && w[2].is_alphabetic()
+    });
+    let word_term = parts.iter().any(|p| {
+        !p.contains('\\')
+            && !p.contains('{')
+            && !p.contains('(')
+            && p.chars().filter(|c| c.is_alphabetic()).count() >= 3
+            && !GREEK.iter().any(|g| contains_word(p, g))
+    });
+    if !is_math || ((glued_unit || word_term) && !first.call) {
         return Found::Plain(len, Growth::Maths);
     }
 
@@ -593,6 +607,7 @@ fn read_term(chars: &[char], i: usize, final_text: bool) -> TermResult {
         return match read_balanced(chars, i) {
             Some((len, inner)) => {
                 let (inner_text, inner_math) = scan_text(&inner, false);
+                let inner_math = inner_math && !has_prose(&inner);
                 TermResult::Ok(Term {
                     len,
                     text: format!("{}{}{}", chars[i], inner_text, close),
@@ -610,6 +625,7 @@ fn read_term(chars: &[char], i: usize, final_text: bool) -> TermResult {
                 // The text has run out, so the group is closed here.
                 let inner: String = chars[i + 1..].iter().collect();
                 let (inner_text, inner_math) = scan_text(&inner, false);
+                let inner_math = inner_math && !has_prose(&inner);
                 TermResult::Ok(Term {
                     len: n - i,
                     text: format!("{}{}{}", chars[i], inner_text, close),
@@ -722,6 +738,8 @@ fn read_term(chars: &[char], i: usize, final_text: bool) -> TermResult {
             } else if chars[j] == '.' && !seen_dot && j + 1 < n && is_digit(chars[j + 1]) {
                 seen_dot = true;
                 j += 1;
+            } else if chars[j] == ',' && j + 3 < n && is_digit(chars[j + 1]) && is_digit(chars[j + 2]) && is_digit(chars[j + 3]) && (j + 4 >= n || !is_digit(chars[j + 4])) {
+                j += 1;
             } else if chars[j].is_ascii_alphabetic() {
                 // 2x, 3n - the letter belongs to the number.
                 while j < n && chars[j].is_ascii_alphabetic() {
@@ -743,6 +761,28 @@ fn read_term(chars: &[char], i: usize, final_text: bool) -> TermResult {
     }
 
     TermResult::No
+}
+
+fn has_prose(inner: &str) -> bool {
+    let mut word = String::new();
+    let mut found = false;
+    for c in inner.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_alphabetic() {
+            word.push(c);
+        } else {
+            if word.len() >= 3 && !is_func(&word) && !GREEK.contains(&word.as_str()) && !UNITS.contains(&word.as_str()) {
+                found = true;
+            }
+            word.clear();
+        }
+    }
+    found
+}
+
+const UNITS: &[&str] = &["g", "kg", "mg", "cm", "mm", "km", "m", "s", "ms", "h", "hr", "Hz", "kHz", "MHz", "GHz", "GB", "MB", "KB", "TB", "N", "J", "W", "V", "A", "K", "mol", "L", "mL", "kJ", "kW", "eV", "Pa", "lb", "lbs"];
+
+fn unit_base(term: &str) -> bool {
+    UNITS.contains(&term.trim())
 }
 
 fn is_digit(c: char) -> bool {
@@ -801,6 +841,13 @@ fn read_operator(chars: &[char], i: usize) -> Option<(usize, String)> {
             return Some((o.len(), latex.to_string()));
         }
     }
+    if chars[i] == 'x' && i > 0 && chars[i - 1] == ' ' && i + 2 < n && chars[i + 1] == ' ' && (chars[i + 2].is_ascii_digit() || chars[i + 2] == '(') {
+        let mut p = i - 1;
+        while p > 0 && chars[p] == ' ' { p -= 1; }
+        if chars[p].is_ascii_digit() || chars[p] == ')' {
+            return Some((1, "\\times".to_string()));
+        }
+    }
     match chars[i] {
         '^' => Some((1, "^".to_string())),
         '=' => Some((1, "=".to_string())),
@@ -838,6 +885,7 @@ fn is_short_name(text: &str, max: usize) -> bool {
 /// The LaTeX for an expression that has been split into terms and operators.
 fn build_latex(parts: &[String], ops: &[String]) -> String {
     let mut out = String::new();
+    let mut unit_ctx = false;
     for (idx, term) in parts.iter().enumerate() {
         if idx == 0 {
             out.push_str(term);
@@ -860,7 +908,20 @@ fn build_latex(parts: &[String], ops: &[String]) -> String {
                 continue;
             }
             out.push_str(" / ");
-            out.push_str(term);
+            if unit_ctx && unit_base(term) {
+                out.push_str("\\mathrm{");
+                out.push_str(term.trim());
+                out.push('}');
+            } else {
+                out.push_str(term);
+            }
+            continue;
+        }
+        if op == "\\cdot" && unit_base(term) {
+            unit_ctx = true;
+            out.push_str(" \\, \\mathrm{");
+            out.push_str(term.trim());
+            out.push('}');
             continue;
         }
         // Every other operator is a word, so it needs room around it.
@@ -974,9 +1035,60 @@ fn is_complete(chars: &[char], end: usize, growth: Growth, final_text: bool) -> 
 
 /// Rewrite the plain maths in the text into LaTeX.
 ///
-/// Text that is already LaTeX is left exactly as it is.
+/// Text that is already LaTeX, fenced code blocks (```` ```...``` ````), and
+/// inline code spans (`` `...` ``) are left byte-for-byte untouched so code
+/// is never corrupted by maths rewriting.
 pub fn normalize(text: &str) -> String {
-    scan_text(text, true).0
+    if !text.contains('`') {
+        return scan_text(text, true).0;
+    }
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut prose_start = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            if i > prose_start {
+                out.push_str(&scan_text(&text[prose_start..i], true).0);
+            }
+            if text[i..].starts_with("```") {
+                let after_open = i + 3;
+                if let Some(rel_end) = text[after_open..].find("```") {
+                    let end = after_open + rel_end + 3;
+                    out.push_str(&text[i..end]);
+                    i = end;
+                } else {
+                    out.push_str(&text[i..]);
+                    i = bytes.len();
+                }
+            } else {
+                let tick_count = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+                let delim = &text[i..i + tick_count];
+                let after_open = i + tick_count;
+                if let Some(rel_end) = text[after_open..].find(delim) {
+                    let inner = &text[after_open..after_open + rel_end];
+                    if !inner.contains("\n\n") {
+                        let end = after_open + rel_end + tick_count;
+                        out.push_str(&text[i..end]);
+                        i = end;
+                    } else {
+                        out.push_str(delim);
+                        i = after_open;
+                    }
+                } else {
+                    out.push_str(delim);
+                    i = after_open;
+                }
+            }
+            prose_start = i;
+            continue;
+        }
+        i += 1;
+    }
+    if prose_start < bytes.len() {
+        out.push_str(&scan_text(&text[prose_start..], true).0);
+    }
+    out
 }
 
 /// Rewrite the text, and say whether any of it turned into maths.
@@ -1256,4 +1368,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn leaves_fenced_and_inline_code_untouched() {
+        let code = concat!(
+            "Here is Flappy Bird in `flappy.html` where x^2 is prose math:\n",
+            "```html\n",
+            "<style>* { margin: 0; padding: 0; }</style>\n",
+            "<script>\n",
+            "const W = 360, H = 640;\n",
+            "function reset() {\n",
+            "  bird = { x: 90, y: H / 2, vy: 0 };\n",
+            "  bird.rot = Math.max(-0.6, Math.min(1.2, bird.vy * 0.08));\n",
+            "  for (let i = pipes.length - 1; i >= 0; i--) {\n",
+            "    const cx = (frame * 0.3 + i * 130) % (W + 80);\n",
+            "  }\n",
+            "  const msg = `Score: ${score}`;\n",
+            "}\n",
+            "</script>\n",
+            "```\n",
+            "And after code, a <= b still renders as math."
+        );
+        let out = normalize(code);
+        assert!(out.contains("const W = 360, H = 640;"), "got: {out}");
+        assert!(out.contains("y: H / 2"), "got: {out}");
+        assert!(out.contains("Math.max(-0.6, Math.min(1.2, bird.vy * 0.08))"), "got: {out}");
+        assert!(out.contains("i >= 0"), "got: {out}");
+        assert!(out.contains("i * 130"), "got: {out}");
+        assert!(out.contains("const msg = `Score: ${score}`;"), "got: {out}");
+        assert!(out.contains("function reset() {"), "got: {out}");
+        assert!(out.contains("`flappy.html`"), "got: {out}");
+        assert!(out.contains("$x^{2}$"), "prose math before code should normalize: {out}");
+        assert!(out.contains("$a \\leq b$"), "prose math after code should normalize: {out}");
+    }
+
+}
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn leaves_specs_and_units_as_prose() {
+        for s in ["supports 8GB/16GB, max it out.", "a 2.5-inch SATA drive", "from 4GB to 8GB"] {
+            assert_eq!(normalize(s), s, "{s}");
+        }
+    }
+
+    #[test]
+    fn dbg_user_cases() {
+        for s in ["White dwarf: ~10^6 g/cm^3 (roughly 10^5 to 10^7 depending on the star). 2,000 cm^3 x 10^6 g/cm^3 = 2 x 10^9 g","Red giant ~0.1 to 1 g/cm^3. Neutron star: ~10^14 g/cm^3, ~2 x 10^11 metric tons.","V = pi r^2 h = 22/7 * 7^2 * 14 = 2156 cm^3"] {
+            println!("IN : {}\nOUT: {}\n", s, normalize(s));
+        }
+    }
 }

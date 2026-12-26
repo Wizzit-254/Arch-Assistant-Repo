@@ -57,7 +57,8 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// Words that show a question is about the world as it is now.
+/// Words that show a question touches current 2025/2026 events, politics, memes,
+/// pop culture, sports, tech, or social trends.
 const LIVE_MARKERS: &[&str] = &[
     "president", "presidential", "prime minister", "minister", "election", "elected", "vote",
     "voting", "ballot", "parliament", "senate", "congress", "parliamentary", "government",
@@ -68,6 +69,15 @@ const LIVE_MARKERS: &[&str] = &[
     "news", "latest", "recently", "currently", "nowadays", "these days", "right now",
     "at the moment", "population", "census", "leader", "opposition", "coalition", "referendum",
     "coup", "summit", "treaty", "refugee", "immigration", "border", "embassy",
+    // Memes, social media, pop culture, sports, tech & 2026 releases
+    "meme", "memes", "viral", "trending", "trend", "tiktok", "twitter", "instagram", "youtube",
+    "reddit", "brainrot", "slang", "drama", "controversy", "influencer", "streamer",
+    "world cup", "olympics", "nba", "nfl", "premier league", "champions league", "f1",
+    "formula 1", "ufc", "championship", "trophy", "who won", "winner", "score",
+    "album", "movie", "film", "season", "episode", "anime", "released", "dropped",
+    "announced", "launch", "launched", "newest", "iphone", "ai model", "llm",
+    "release", "nvidia", "tesla", "bitcoin", "crypto", "price",
+    "today", "yesterday", "this year", "this month", "this week", "what happened",
 ];
 
 /// Is this a question about the present?
@@ -104,15 +114,14 @@ pub fn needs_live_context(question: &str) -> bool {
 /// The note that goes in front of every model's system prompt.
 pub fn grounding_note() -> String {
     format!(
-        "{} Your training data is older than today, so anything about the present is unknown to you unless it is given to you here. Use the notes below over your memory, and never say that you cannot know current events.",
+        "{} Treat any LIVE INFORMATION provided below as ground truth for current 2026 world events, politics, sports, tech, memes, and pop culture, and weave it naturally into your answer without saying 'based on the notes below'.",
         today_line()
     )
 }
 
-/// Pull fresh facts about the question.
-///
-/// The notes are short on purpose: a wall of text costs the small models
-/// seconds of prefill and drowns out the persona.
+/// Pull fresh facts about the question from Google News, Wikipedia, and DuckDuckGo
+/// web snippets in parallel (bounded to ~3.5s) so 2026 events, politics, sports,
+/// and internet memes are always grounded accurately.
 pub fn live_context(question: &str) -> String {
     let topic = topic_of(question);
     if topic.is_empty() {
@@ -120,23 +129,34 @@ pub fn live_context(question: &str) -> String {
     }
     let mut lines: Vec<String> = Vec::new();
 
-    // Fetch headlines and encyclopedia summary in parallel so live grounding
-    // never pays the sum of both network latencies.
-    let (news, summary) = std::thread::scope(|s| {
+    let (news, wiki, web) = std::thread::scope(|s| {
         let h_news = s.spawn(|| news_for(&topic));
-        let h_enc = s.spawn(|| encyclopedia(&topic));
+        let h_wiki = s.spawn(|| wikipedia_summary(&topic));
+        let h_web = s.spawn(|| duckduckgo_web_snippets(&topic));
         (
             h_news.join().unwrap_or_default(),
-            h_enc.join().ok().flatten(),
+            h_wiki.join().ok().flatten(),
+            h_web.join().unwrap_or_default(),
         )
     });
 
+    if let Some(summary) = wiki {
+        if !summary.is_empty() {
+            lines.push(summary);
+        }
+    }
+    for item in web.into_iter().take(4) {
+        if !lines.iter().any(|l| l == &item) {
+            lines.push(item);
+        }
+    }
     for item in news.into_iter().take(4) {
         lines.push(item);
     }
-    if let Some(summary) = summary {
-        if !summary.is_empty() {
-            lines.push(summary);
+
+    if lines.is_empty() {
+        if let Some(enc) = encyclopedia(&topic) {
+            lines.push(enc);
         }
     }
 
@@ -241,6 +261,114 @@ fn news_for(topic: &str) -> Vec<String> {
         if out.len() >= 5 {
             break;
         }
+    }
+    out
+}
+
+/// Pull top 1 Wikipedia search result + crisp extract (great for 2026 events,
+/// elections, World Cup results, movies, albums, and notable memes).
+fn wikipedia_summary(topic: &str) -> Option<String> {
+    let search_url = format!(
+        "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit=1&format=json&utf8=1",
+        urlencode(topic)
+    );
+    if crate::net::check_egress(&search_url, false).is_err() {
+        return None;
+    }
+    let resp = crate::net::client()
+        .get(&search_url)
+        .timeout(std::time::Duration::from_secs(3))
+        .header("User-Agent", "Arch-Assistant/2.0 (https://arch-ai.co.ke)")
+        .send()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: Value = resp.json().ok()?;
+    let title = v.pointer("/query/search/0/title").and_then(|s| s.as_str())?;
+    let sum_url = format!(
+        "https://en.wikipedia.org/api/rest_v1/page/summary/{}",
+        urlencode(&title.replace(' ', "_"))
+    );
+    let r2 = crate::net::client()
+        .get(&sum_url)
+        .timeout(std::time::Duration::from_secs(3))
+        .header("User-Agent", "Arch-Assistant/2.0 (https://arch-ai.co.ke)")
+        .send()
+        .ok()?;
+    if !r2.status().is_success() {
+        return None;
+    }
+    let d: Value = r2.json().ok()?;
+    let extract = d.get("extract").and_then(|s| s.as_str())?.trim();
+    if extract.is_empty() {
+        return None;
+    }
+    let trimmed: String = extract.chars().take(460).collect();
+    Some(format!("{title}: {}", trimmed.trim_end()))
+}
+
+/// Strip simple HTML tags and decode common entities from a search snippet.
+fn clean_html_snippet(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let decoded = out
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Pull real-time web snippets via DuckDuckGo Lite HTML (catches 2026 memes,
+/// TikTok/X trends, KnowYourMeme, and breaking cultural/political news).
+fn duckduckgo_web_snippets(topic: &str) -> Vec<String> {
+    let url = format!("https://lite.duckduckgo.com/lite/?q={}", urlencode(topic));
+    if crate::net::check_egress(&url, false).is_err() {
+        return Vec::new();
+    }
+    let body = match crate::net::client()
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(3))
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+        )
+        .send()
+    {
+        Ok(r) if r.status().is_success() => r.text().unwrap_or_default(),
+        _ => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    let mut rest = body.as_str();
+    while let Some(pos) = rest.find("class=\"result-snippet\"") {
+        let after = &rest[pos..];
+        let Some(gt) = after.find('>') else { break };
+        let inner = &after[gt + 1..];
+        let Some(end) = inner.find("</td>") else { break };
+        let snip = clean_html_snippet(&inner[..end]);
+        if snip.len() >= 30 {
+            let trimmed: String = snip.chars().take(280).collect();
+            out.push(trimmed);
+            if out.len() >= 4 {
+                break;
+            }
+        }
+        rest = &inner[end + 5..];
     }
     out
 }

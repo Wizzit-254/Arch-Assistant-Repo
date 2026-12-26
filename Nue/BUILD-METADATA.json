@@ -1,11 +1,7 @@
 ﻿{
-  "product": "Nue",
-  "version": "1.5.0",
-  "schema": 4,
-  "ui": "nue-backup-pill-design",
-  "local_llm": "Qwen3.5-0.8B-Q4_K_S",
-  "local_vision": "Qwen3.5-0.8B-mmproj-F16",
-  "stt_engine": "parakeet-tdt-0.6b-v3-int8-onnx",
-  "tts_engine": "kokoro-82m-v1.0-int8-10voices",
-  "built_at": "2026-12-21T14:16:00Z"
+    "commit":  "d3a52ec1e641663f9b7cd38310c6584fa3eb5554",
+    "built_at":  "2026-10-24T20:54:41.6629157Z",
+    "schema":  1,
+    "version":  "0.3.0",
+    "product":  "Nue"
 }

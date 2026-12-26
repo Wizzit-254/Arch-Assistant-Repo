@@ -1,0 +1,30 @@
+{
+  "task_count": 30,
+  "runs_per_mode": 3,
+  "modes": {
+    "online": {
+      "passed": 90,
+      "total": 90,
+      "pass_rate_pct": 100.0,
+      "median_task_ms": 0.0,
+      "median_simple_cmd_ms": 0.0,
+      "peak_ram_mb": 1407.4,
+      "failures": [],
+      "median_first_online_response_ms": 1718.0,
+      "first_online_responses_ms": [
+        1875.0,
+        1718.0,
+        1656.0
+      ]
+    },
+    "offline": {
+      "passed": 90,
+      "total": 90,
+      "pass_rate_pct": 100.0,
+      "median_task_ms": 0.0,
+      "median_simple_cmd_ms": 0.0,
+      "peak_ram_mb": 1347.7,
+      "failures": []
+    }
+  }
+}

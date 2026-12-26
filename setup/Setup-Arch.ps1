@@ -16,7 +16,8 @@ param(
     [switch]$VerifyOnly,
     [switch]$Launch,
     [switch]$SkipKey,
-    [switch]$Quick
+    [switch]$Quick,
+    [switch]$NoShortcuts
 )
 
 $ErrorActionPreference = 'Continue'
@@ -53,23 +54,33 @@ if ($fsCheck) {
 # ── 1. check the runtime assets ───────────────────────────────────────────
 Step "Checking the installed files"
 
+$hasArch = Test-Path (Join-Path $root "Arch\Arch.exe")
+$hasNue  = Test-Path (Join-Path $root "Nue\Nue.exe")
+
 $required = @(
-    @{ p = "Arch\Arch.exe";                     what = "Arch application" },
-    @{ p = "Arch\resources\app.asar";           what = "Arch UI bundle" },
-    @{ p = "Arch\mathjax\tex-mml-chtml.js";     what = "LaTeX renderer" },
     @{ p = "backend\nue_engine.exe";            what = "backend engine" },
-    @{ p = "backend\nue_brain.exe";             what = "Nue brain bridge" },
     @{ p = "backend\nue_automation.exe";        what = "mouse, keyboard and screen control" },
-    @{ p = "Nue\runtime\vision\nue_vision.exe"; what = "local vision sidecar" },
-    @{ p = "Nue\runtime\models\llm\Qwen3.5-0.8B-Q4_K_S.gguf"; what = "local compact model" },
-    @{ p = "Nue\runtime\models\llm-vision\Qwen3.5-0.8B-mmproj-F16.gguf"; what = "vision projector" },
-    @{ p = "Nue\assets\Fable-5.1.mp4";          what = "Fable 5.1 intro clip" },
-    @{ p = "Nue\Nue.exe";                       what = "Nue application" },
-    @{ p = "ollama\ollama.exe";                 what = "portable local model runtime" },
-    @{ p = "ollama\models\manifests-v2\ollama.com\library\luna\latest";  what = "offline Terra 5.3 model" },
-    @{ p = "ollama\models\manifests-v2\ollama.com\library\mushy\latest"; what = "offline Chen Instruct 3 model" },
-    @{ p = "ollama\models\manifests-v2\ollama.com\library\wun\latest";   what = "offline Fable 5.1 model" }
+    @{ p = "Nue\runtime\vision\nue_vision.exe"; what = "local llama.cpp runtime" }
 )
+if ($hasArch) {
+    $required += @(
+        @{ p = "Arch\Arch.exe";                                 what = "Arch application" },
+        @{ p = "Arch\resources\app.asar";                       what = "Arch UI bundle" },
+        @{ p = "Arch\mathjax\tex-mml-chtml.js";                 what = "LaTeX renderer" },
+        @{ p = "Nue\runtime\models\llm\Qwen3-1.7B-Q4_K_M.gguf"; what = "Canto & Fennec offline model (Qwen3 1.7B)" },
+        @{ p = "Nue\runtime\models\llm\Lithos-Math-1.5B.gguf";  what = "Lithos offline math & coding model (1.5B)" }
+    )
+}
+if ($hasNue) {
+    $required += @(
+        @{ p = "Nue\Nue.exe";                                              what = "Nue application" },
+        @{ p = "backend\nue_helper.exe";                                   what = "Nue native stop-hotkey helper" },
+        @{ p = "Nue\runtime\models\silero_vad.onnx";                       what = "Silero VAD model" },
+        @{ p = "Nue\runtime\models\llm\Qwen3.5-0.8B-Q4_K_S.gguf";          what = "Nue offline vision/agent model" },
+        @{ p = "Nue\runtime\models\llm-vision\Qwen3.5-0.8B-mmproj-F16.gguf"; what = "Nue vision projector" },
+        @{ p = "Nue\runtime\speech\kokoro\kokoro-v1.0.onnx";               what = "Kokoro-82M FP32 offline TTS" }
+    )
+}
 
 foreach ($r in $required) {
     $f = Join-Path $root $r.p
@@ -81,7 +92,7 @@ foreach ($r in $required) {
 $cfgDir = Join-Path $env:LOCALAPPDATA "Nue App\config"
 $cfgFile = Join-Path $cfgDir ".env"
 
-if (-not $VerifyOnly) {
+if (-not $VerifyOnly -and $hasNue) {
     Step "Writing the runtime configuration"
 
     if (-not (Test-Path $cfgDir)) {
@@ -100,8 +111,9 @@ if (-not $VerifyOnly) {
         $text = ($text -split "`r?`n" |
                  Where-Object { $_ -notmatch "^NEXUS_AUDIO_DEVICE=" }) -join "`r`n"
         Set-Content -Path $cfgFile -Value $text -Encoding UTF8
+        [Environment]::SetEnvironmentVariable("NEXUS_DISCORD_URL", "none", "User")
         Good "wrote $cfgFile"
-        Say "        Brain server      = $(Join-Path $root 'backend\nue_brain.exe')"
+        Say "        Brain server      = $(Join-Path $root 'backend\nue_engine.exe')"
     }
 
     $guardFile = Join-Path (Join-Path $env:LOCALAPPDATA "Nue App") "startup-guard.json"
@@ -138,72 +150,26 @@ if (-not $VerifyOnly -and -not $SkipKey) {
     }
 }
 
-# ── 3b. make sure the offline Ollama personas exist ───────────────────────
+# ── 3b. verify the bundled offline GGUF models ────────────────────────────
 if (-not $VerifyOnly -and -not $Quick) {
-    Step "Preparing the offline models (Terra / Chen / Fable)"
-
-    $olExe = Join-Path $root "ollama\ollama.exe"
-    $olModels = Join-Path $root "ollama\models"
-    $manifests = Join-Path $olModels "manifests\registry.ollama.ai\library"
-
-    if (-not (Test-Path $olExe)) {
-        Warn "ollama\ollama.exe is missing - the offline brains fall back to the small bundled model"
-    } else {
-        $env:OLLAMA_MODELS = $olModels
-        $env:OLLAMA_HOST = "127.0.0.1:53773"
-        try {
-            # The base models have to be in the store before the personas can
-            # be created from their Modelfiles.
-            foreach ($base in @("dolphin-phi:2.7b-v2.6-q4_K_S", "dolphin-mistral:7b-v2.8-q4_K_S")) {
-                $short = $base.Split(":")[0]
-                $tag = $base.Split(":")[1]
-                $have = Test-Path (Join-Path $manifests $short $tag)
-                if ($have) { Good "base model present: $base" }
-                else { Warn "base model missing: $base (run: ollama pull $base)" }
-            }
-
-            $defs = @(
-                @{ name = "luna";  file = "Luna.Modelfile" },
-                @{ name = "mushy"; file = "Mushy.Modelfile" },
-                @{ name = "wun";   file = "Wun.Modelfile" }
-            )
-            foreach ($d in $defs) {
-                $found = (Test-Path (Join-Path $olModels "manifests-v2\ollama.com\library\$($d.name)\latest")) -or
-                          (Test-Path (Join-Path $manifests $d.name "latest"))
-                if ($found) {
-                    Good "offline persona present: $($d.name)"
-                    continue
-                }
-                $mf = Join-Path $root "Nue\runtime\models\llm\$($d.file)"
-                if (-not (Test-Path $mf)) { Bad "Modelfile missing: $mf"; continue }
-                $out = & $olExe create $d.name -f $mf 2>&1 | Out-String
-                $made = (Test-Path (Join-Path $olModels "manifests-v2\ollama.com\library\$($d.name)\latest")) -or
-                        (Test-Path (Join-Path $manifests $d.name "latest"))
-                if ($out -match "success" -or $made) {
-                    Good "created offline persona: $($d.name)"
-                } else {
-                    Bad "could not create $($d.name): " + ($out -replace "\s+", " ").Substring(0, [Math]::Min(160, ($out -replace "\s+", " ").Length))
-                }
-            }
-        } finally {
-            Remove-Item Env:\OLLAMA_MODELS -ErrorAction SilentlyContinue
-            Remove-Item Env:\OLLAMA_HOST -ErrorAction SilentlyContinue
-        }
-    }
+    Step "Verifying bundled offline models (Qwen3 1.7B + Qwen3.5 0.8B Vision)"
+    $qwenMath = Join-Path $root "Nue\runtime\models\llm\Qwen3-1.7B-Q4_K_M.gguf"
+    if (Test-Path $qwenMath) { Good "offline Math, LaTeX & Coding model present: Qwen3-1.7B-Q4_K_M.gguf" }
+    else { Bad "offline Math & Coding model missing: $qwenMath" }
 }
 
 # ── 4. desktop shortcuts ─────────────────────────────────────────────────
-if (-not $VerifyOnly) {
+if (-not $VerifyOnly -and -not $NoShortcuts) {
     Step "Creating the desktop shortcuts"
 
     $ws = New-Object -ComObject WScript.Shell
     $desktop = [Environment]::GetFolderPath("Desktop")
     $ico = Join-Path $root "Arch\Arch.ico"
+    $nueIco = Join-Path $root "Nue\assets\brand\Nue.ico"
 
-    $links = @(
-        @{ n = "Arch"; t = (Join-Path $root "Arch\Arch.exe"); w = (Join-Path $root "Arch") },
-        @{ n = "Nue";  t = (Join-Path $root "Nue\Nue.exe");   w = (Join-Path $root "Nue") }
-    )
+    $links = @()
+    if ($hasArch) { $links += @{ n = "Arch"; t = (Join-Path $root "Arch\Arch.exe"); w = (Join-Path $root "Arch"); i = $ico } }
+    if ($hasNue)  { $links += @{ n = "Nue";  t = (Join-Path $root "Nue\Nue.exe");   w = (Join-Path $root "Nue");  i = $(if (Test-Path $nueIco) { $nueIco } else { $ico }) } }
     foreach ($l in $links) {
         if (-not (Test-Path $l.t)) { Bad ("{0}: target missing ({1})" -f $l.n, $l.t); continue }
         $lnk = Join-Path $desktop ($l.n + ".lnk")
@@ -222,7 +188,7 @@ if (-not $VerifyOnly) {
             $s = $ws.CreateShortcut($lnk)
             $s.TargetPath = $l.t
             $s.WorkingDirectory = $l.w
-            if (Test-Path $ico) { $s.IconLocation = "$ico,0" }
+            if ($l.i -and (Test-Path $l.i)) { $s.IconLocation = "$($l.i),0" }
             $s.Description = $l.n
             $s.Save()
             Good ("{0}.lnk -> {1}" -f $l.n, $l.t)
@@ -252,23 +218,12 @@ if (-not $VerifyOnly) {
 if (-not $Quick) {
 Step "Self test"
 
-# Ask one of the offline models a question - proves the local weights load.
-$olExe2 = Join-Path $root "ollama\ollama.exe"
-$olModels2 = Join-Path $root "ollama\models"
-if ((Test-Path $olExe2) -and (Test-Path $olModels2)) {
-    try {
-        $env:OLLAMA_MODELS = $olModels2
-        $env:OLLAMA_HOST = "127.0.0.1:53773"
-        $body = '{"model":"luna","messages":[{"role":"user","content":"Reply with the single word: ready"}],"stream":false,"options":{"num_predict":16}}'
-        $ans = Invoke-WebRequest "http://127.0.0.1:53773/api/chat" -Method POST -Body $body -ContentType "application/json" -UseBasicParsing -TimeoutSec 180
-        if ($ans.StatusCode -eq 200) { Good "offline model answers (luna / Terra 5.3)" }
-        else { Bad "offline model test returned HTTP $($ans.StatusCode)" }
-    } catch {
-        Warn ("offline model test did not complete: " + $_.Exception.Message)
-    } finally {
-        Remove-Item Env:\OLLAMA_MODELS -ErrorAction SilentlyContinue
-        Remove-Item Env:\OLLAMA_HOST -ErrorAction SilentlyContinue
-    }
+# Verify bundled local GGUF exists for the offline engine.
+$localGguf = Join-Path $root "Nue\runtime\models\llm\Qwen3-1.7B-Q4_K_M.gguf"
+if (Test-Path $localGguf) {
+    Good "offline GGUF weights ready (Qwen3-1.7B-Q4_K_M.gguf)"
+} else {
+    Warn "offline GGUF weights missing ($localGguf)"
 }
 
 $engine = Join-Path $root "backend\nue_engine.exe"
