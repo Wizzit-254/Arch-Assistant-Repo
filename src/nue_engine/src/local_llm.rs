@@ -8,8 +8,8 @@
 //! * ZERO `ollama.exe`, ZERO `llama-server.exe`, ZERO `nue_vision.exe` subprocesses.
 //! * NEVER pre-loads 2.2 GB of weights while online — starts strictly on-demand
 //!   when an offline/local/vision chat actually runs.
-//! * Uses `Qwen3-1.7B-Q4_K_M.gguf` (~1.05 GB, specialized Math/LaTeX & Coding
-//!   reasoning) as the primary local LLM, with on-demand `Qwen3.5-0.8B` +
+//! * Uses `Canto-Fennec-1.7B.gguf` (~1.05 GB, specialized Math/LaTeX & Coding
+//!   reasoning) as the primary local LLM, with on-demand `Nue-Vision-0.8B` +
 //!   `mmproj` vision fallback when images are attached offline.
 
 use serde_json::{json, Value};
@@ -140,9 +140,9 @@ pub fn resolve_fable_gguf(app_root: &Path) -> Option<PathBuf> {
         "Lithos-Math-1.5B.gguf",
         "nvidia_OpenMath-Nemotron-1.5B-Q3_K_M.gguf",
         "nvidia_OpenMath-Nemotron-1.5B-IQ4_XS.gguf",
-        "DeepSeek-R1-Distill-Qwen-1.5B-Q3_K_M.gguf",
-        "Qwen2.5-Math-1.5B-Instruct-Q4_K_M.gguf",
-        "Qwen3-1.7B-Q4_K_M.gguf",
+        "Lithos-Math-1.5B.gguf",
+        "Lithos-Math-1.5B.gguf",
+        "Canto-Fennec-1.7B.gguf",
     ] {
         let p = llm_dir.join(name);
         if p.is_file() {
@@ -261,22 +261,22 @@ pub fn server_http_ready() -> bool {
 }
 
 /// Resolve the primary local GGUF model on disk.
-/// Prioritizes `Qwen3-1.7B-Q4_K_M.gguf`, falling back to `Lithos-Math-1.5B.gguf`
-/// or `Qwen3.5-0.8B-Q4_K_S.gguf` (+ optional multimodal projector).
+/// Prioritizes `Canto-Fennec-1.7B.gguf`, falling back to `Lithos-Math-1.5B.gguf`
+/// or `Nue-Vision-0.8B.gguf` (+ optional multimodal projector).
 pub fn resolve_local_gguf(app_root: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     let llm_dir = runtime_dir(app_root).join("models").join("llm");
 
-    let qwen3_math_code = llm_dir.join("Qwen3-1.7B-Q4_K_M.gguf");
-    if qwen3_math_code.is_file() {
-        return Some((qwen3_math_code, None));
+    let canto_math_code = llm_dir.join("Canto-Fennec-1.7B.gguf");
+    if canto_math_code.is_file() {
+        return Some((canto_math_code, None));
     }
 
     // Keep the primary in-process LLM text-only so we never load the 400 MB F16
     // mmproj inside nue_engine's thread (which OOMs/crashes on 4 GB machines).
     // Offline image queries lazily start `nue_vision.exe --mmproj` on demand instead.
-    let qwen_small = llm_dir.join("Qwen3.5-0.8B-Q4_K_S.gguf");
-    if qwen_small.is_file() {
-        return Some((qwen_small, None));
+    let nue_vision_small = llm_dir.join("Nue-Vision-0.8B.gguf");
+    if nue_vision_small.is_file() {
+        return Some((nue_vision_small, None));
     }
     if let Some(lithos) = resolve_fable_gguf(app_root) {
         return Some((lithos, None));
@@ -284,11 +284,11 @@ pub fn resolve_local_gguf(app_root: &Path) -> Option<(PathBuf, Option<PathBuf>)>
     None
 }
 
-/// Resolve the local multimodal vision GGUF + mmproj pair (`Qwen3.5-0.8B`).
+/// Resolve the local multimodal vision GGUF + mmproj pair (`Nue-Vision-0.8B`).
 pub fn resolve_vision_gguf(app_root: &Path) -> Option<(PathBuf, PathBuf)> {
     let models_dir = runtime_dir(app_root).join("models");
-    let model = models_dir.join("llm").join("Qwen3.5-0.8B-Q4_K_S.gguf");
-    let mmproj = models_dir.join("llm-vision").join("Qwen3.5-0.8B-mmproj-F16.gguf");
+    let model = models_dir.join("llm").join("Nue-Vision-0.8B.gguf");
+    let mmproj = models_dir.join("llm-vision").join("Nue-Vision-0.8B-mmproj.gguf");
     if model.is_file() && mmproj.is_file() {
         Some((model, mmproj))
     } else {
@@ -314,7 +314,7 @@ fn port_http_ready(port: u16) -> bool {
 }
 
 /// Lazily start `nue_vision.exe` on `VISION_SIDECAR_PORT` ONLY when local image
-/// analysis is requested and the primary LLM is text-only (`Qwen3-1.7B`).
+/// analysis is requested and the primary LLM is text-only (`Canto-Fennec-1.7B`).
 pub fn ensure_vision_server(app_root: &Path, wait_ms: u64) -> Option<u16> {
     touch_vision_used();
     if port_http_ready(VISION_SIDECAR_PORT) {
@@ -398,7 +398,7 @@ pub fn ensure_inprocess_server(app_root: &Path, wait_ms: u64) -> bool {
 }
 
 /// Start the appropriate local server for `use_lithos` (true = Lithos on 11437,
-/// false = primary Qwen3-1.7B in-process on 11435) and return its port.
+/// false = primary Canto-Fennec-1.7B in-process on 11435) and return its port.
 fn ensure_server_for(app_root: &Path, use_lithos: bool, wait_ms: u64) -> Option<u16> {
     if use_lithos {
         if ensure_fable_server(app_root, wait_ms) {
@@ -421,13 +421,13 @@ fn ensure_server_for(app_root: &Path, use_lithos: bool, wait_ms: u64) -> Option<
                 crate::log_debug("local_llm: no local GGUF model found");
                 return None;
             };
-            let is_qwen35 = model_path
+            let is_canto5 = model_path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .map(|s| s.to_ascii_lowercase().contains("qwen3.5"))
+                .map(|s| s.to_ascii_lowercase().contains("nue-vision"))
                 .unwrap_or(false);
-            if is_qwen35 && vision_exe.is_file() {
-                // Qwen3.5 hybrid architecture runs reliably inside native `nue_vision.exe`
+            if is_canto5 && vision_exe.is_file() {
+                // Nue-Vision hybrid architecture runs reliably inside native `nue_vision.exe`
                 // without risking in-process DLL stack/CRT aborts inside `nue_engine.exe`.
                 let threads = crate::optimal_threads().clamp(2, 4).to_string();
                 let ngl = safe_ngl_arg();
@@ -462,7 +462,7 @@ fn ensure_server_for(app_root: &Path, use_lithos: bool, wait_ms: u64) -> Option<
                     }
                     SERVER_STARTED.store(true, Ordering::SeqCst);
                     crate::log_debug(&format!(
-                        "local_llm: started Qwen3.5 subprocess on 127.0.0.1:{INPROCESS_LLM_PORT} (ctx={ctx_len}, ngl={ngl})"
+                        "local_llm: started Nue-Vision subprocess on 127.0.0.1:{INPROCESS_LLM_PORT} (ctx={ctx_len}, ngl={ngl})"
                     ));
                 }
             } else {
@@ -687,7 +687,7 @@ pub fn chat_complete_for_model(
 }
 
 /// Extract all `image_url` parts from a message history and produce an objective
-/// visual analysis using the in-process Qwen3.5 + mmproj vision engine.
+/// visual analysis using the in-process Nue-Vision + mmproj vision engine.
 pub fn describe_images_locally(app_root: &Path, messages: &Value) -> Option<String> {
     let mut img_parts: Vec<Value> = Vec::new();
     if let Some(arr) = messages.as_array() {

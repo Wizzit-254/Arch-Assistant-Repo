@@ -5,8 +5,8 @@ Measures REAL performance and pedagogical quality strictly offline (`offline_onl
 
 1. Hardware & Runtime Benchmark:
    - Exact CPU model, logical cores, total RAM, OS
-   - Disk footprint of bundled models (`Qwen3-1.7B-Q4_K_M.gguf`, `Lithos-Math-1.5B.gguf`,
-     `Qwen3.5-0.8B-Q4_K_S.gguf` + `mmproj-F16.gguf`, speech assets)
+   - Disk footprint of bundled models (`Canto-Fennec-1.7B.gguf`, `Lithos-Math-1.5B.gguf`,
+     `Nue-Vision-0.8B.gguf` + `mmproj-F16.gguf`, speech assets)
    - For Canto, Fennec, and Lithos: Time-To-First-Token (TTFT), total latency,
      estimated output tokens/sec, peak engine + sidecar RSS RAM (MB)
    - RAM reclaimed after Lithos idle reaper triggers (180s inactivity window in `local_llm.rs`)
@@ -14,7 +14,7 @@ Measures REAL performance and pedagogical quality strictly offline (`offline_onl
 2. 15-Question "Beyond the Right Answer" Pedagogical Evaluation:
    - 15 multi-subject prompts (Math, Physics/Science, Computer Science, Logic/Writing),
      each containing a DELIBERATE student misconception.
-   - Runs every prompt TWICE strictly offline against local Fennec (`Qwen3-1.7B-Q4_K_M`):
+   - Runs every prompt TWICE strictly offline against local Fennec (`Canto-Fennec-1.7B`):
        (A) Baseline Arch (`study_mode="standard"`)
        (B) Arch + Pedagogical Skill (`study_mode="socratic-tutor"` or `"misconception-diagnostic"`)
    - Transparently scores each response with deterministic rubric checks + saves raw responses
@@ -364,10 +364,10 @@ def collect_hardware_info() -> dict:
         "logical_cores": os.cpu_count(),
         "total_ram_gb": total_ram_gb,
         "disk_mb": {
-            "Qwen3-1.7B-Q4_K_M.gguf (Canto & Fennec)": fsize_mb("Nue/runtime/models/llm/Qwen3-1.7B-Q4_K_M.gguf"),
+            "Canto-Fennec-1.7B.gguf (Canto & Fennec)": fsize_mb("Nue/runtime/models/llm/Canto-Fennec-1.7B.gguf"),
             "Lithos-Math-1.5B.gguf (Lithos)": fsize_mb("Nue/runtime/models/llm/Lithos-Math-1.5B.gguf"),
-            "Qwen3.5-0.8B-Q4_K_S.gguf (Nue Text)": fsize_mb("Nue/runtime/models/llm/Qwen3.5-0.8B-Q4_K_S.gguf"),
-            "Qwen3.5-0.8B-mmproj-F16.gguf (Nue Vision)": fsize_mb("Nue/runtime/models/llm-vision/Qwen3.5-0.8B-mmproj-F16.gguf"),
+            "Nue-Vision-0.8B.gguf (Nue Text)": fsize_mb("Nue/runtime/models/llm/Nue-Vision-0.8B.gguf"),
+            "Nue-Vision-0.8B-mmproj.gguf (Nue Vision)": fsize_mb("Nue/runtime/models/llm-vision/Nue-Vision-0.8B-mmproj.gguf"),
             "Kokoro-82M TTS + Voices": round(
                 fsize_mb("Nue/runtime/speech/kokoro/kokoro-v1.0.onnx")
                 + fsize_mb("Nue/runtime/speech/kokoro/voices-v1.0.bin"),
@@ -397,7 +397,7 @@ def main() -> int:
             "Fennec": ("Compare mitosis and meiosis in 4 clear numbered points covering chromosome count and purpose.", False),
             "Lithos": ("Solve the quadratic equation 2x^2 - 7x + 3 = 0 step by step and check both roots.", True),
         }
-        # Warm up primary Qwen3-1.7B once so steady-state TTFT/tok-s are fair
+        # Warm up primary Canto-Fennec-1.7B once so steady-state TTFT/tok-s are fair
         _ = stream_chat_offline("Canto", "Say ready in one word.", None, False)
 
         for tier_name, (bprompt, dt) in bench_prompts.items():

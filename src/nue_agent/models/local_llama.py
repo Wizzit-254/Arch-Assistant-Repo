@@ -1,4 +1,4 @@
-"""Offline local llama.cpp backend (`Qwen3.5-0.8B` + `mmproj` or `Qwen3-1.7B`) with:
+"""Offline local llama.cpp backend (`Nue-Vision-0.8B` + `mmproj` or `Canto-Fennec-1.7B`) with:
 - Capability inspection (GGUF format, vision projector availability, context length, tool-calling test).
 - JSON Schema / GBNF grammar constrained tool calls so the small offline model ALWAYS emits valid JSON tool calls.
 - Automatic fallback to UIA element list + OCR text grounding when vision isn't needed or unavailable.
@@ -58,9 +58,9 @@ def resolve_offline_model_files(repo_root: Optional[Path] = None) -> tuple[Path,
     for root in roots:
         rt = root / "Nue" / "runtime" if (root / "Nue" / "runtime").is_dir() else root / "runtime"
         vision_exe = rt / "vision" / "nue_vision.exe"
-        q08 = rt / "models" / "llm" / "Qwen3.5-0.8B-Q4_K_S.gguf"
-        mm = rt / "models" / "llm-vision" / "Qwen3.5-0.8B-mmproj-F16.gguf"
-        q17 = rt / "models" / "llm" / "Qwen3-1.7B-Q4_K_M.gguf"
+        q08 = rt / "models" / "llm" / "Nue-Vision-0.8B.gguf"
+        mm = rt / "models" / "llm-vision" / "Nue-Vision-0.8B-mmproj.gguf"
+        q17 = rt / "models" / "llm" / "Canto-Fennec-1.7B.gguf"
         if vision_exe.is_file() and q08.is_file():
             return q08, (mm if mm.is_file() else None), vision_exe
         if vision_exe.is_file() and q17.is_file():

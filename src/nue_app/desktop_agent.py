@@ -834,13 +834,13 @@ class DesktopAgent:
         return self._active_session_id
 
     def warm_up_backend_async(self, on_status: Optional[Callable[[str], None]] = None) -> None:
-        """Start/connect `nue_engine` and pre-installed local `Qwen3.5-0.8B` in the background."""
+        """Start/connect `nue_engine` and pre-installed local `Nue-Vision-0.8B` in the background."""
         def _boot() -> None:
             if not self.settings_store.settings.offline_only:
                 self.bridge.ensure_engine_running(wait_seconds=5.0)
-            # Also warm local Qwen3.5-0.8B silently if present so offline mode is instant
-            if self.bridge.local_qwen.model_available:
-                self.bridge.ensure_local_qwen_running(wait_seconds=10.0)
+            # Also warm local Nue-Vision-0.8B silently if present so offline mode is instant
+            if self.bridge.local_vision.model_available:
+                self.bridge.ensure_local_vision_running(wait_seconds=10.0)
             label = self.bridge.refresh_status(self.settings_store.settings.offline_only)
             if on_status:
                 try:
@@ -1674,7 +1674,7 @@ class DesktopAgent:
         )
 
     def _polish_dictation_bounded(self, text: str, settings: NueSettings) -> str:
-        """Bounded Polished dictation cleanup using local Qwen3.5-0.8B / Kilo with safe Clean fallback."""
+        """Bounded Polished dictation cleanup using local Nue-Vision-0.8B / Kilo with safe Clean fallback."""
         try:
             res = self.bridge.chat_completion(
                 messages=[

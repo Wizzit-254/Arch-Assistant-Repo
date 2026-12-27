@@ -8,7 +8,7 @@ Nue is a floating desktop companion pill (`Nue.exe`) designed to work alongside 
 
 | Area | What Nue Does | Offline / Online |
 | --- | --- | --- |
-| **Screen Error & Diagram Reading** | Ask *"What does this compiler error mean?"* or *"Explain the circuit diagram on my screen"* — captures the current window on demand and explains it aloud with Kokoro-82M TTS. | **100% Offline** (Qwen3.5-0.8B Vision) + optional online escalation |
+| **Screen Error & Diagram Reading** | Ask *"What does this compiler error mean?"* or *"Explain the circuit diagram on my screen"* — captures the current window on demand and explains it aloud with Kokoro-82M TTS. | **100% Offline** (Nue-Vision-0.8B Vision) + optional online escalation |
 | **Step-by-Step App Guidance** | Guides students step-by-step inside spreadsheets, IDEs, PDFs, or notebooks using Windows UI Automation and semantic element targeting rather than blind coordinate guessing. | **Offline & Online** |
 | **Hands-Free Voice Dictation** | Dictate lecture notes, essays, lab reports, or docstrings directly into any focused Windows text box. Dictate mode strictly types text and never runs commands. | **100% Offline** (Parakeet TDT 0.6B v3 + Silero VAD) |
 | **Instant Voice Barge-In** | Spoken replies use local Kokoro-82M narration (10 English voices, `bm_fable` default) and stop immediately the moment you start speaking. | **100% Offline** |

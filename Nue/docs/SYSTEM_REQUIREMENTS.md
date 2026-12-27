@@ -6,7 +6,7 @@
 
 - **OS:** Windows 10 (64-bit) or Windows 11 (64-bit)
 - **CPU:** Dual-core x64 CPU with AVX2 support (tested on Intel Core i3-1215U, no dedicated GPU required)
-- **RAM:** 8 GB RAM recommended (local Qwen3.5-0.8B vision sidecar auto-unloads after 180s idle to stay friendly on 8 GB student laptops)
+- **RAM:** 8 GB RAM recommended (local Nue-Vision-0.8B vision sidecar auto-unloads after 180s idle to stay friendly on 8 GB student laptops)
 - **Disk Space:** ~1.7 GB for the standalone installer (`NueSetup-x64.exe`), ~3.2 GB free during installation and staging
 - **Audio:** Standard microphone for voice commands and dictation
 - **Permissions:** Standard non-administrator user account (installs per-user by default under `%LOCALAPPDATA%\Programs\Nue`)

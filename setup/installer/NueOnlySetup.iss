@@ -1,6 +1,6 @@
 ; Nue Desktop Companion Standalone Installer (Inno Setup 6)
 ; Single standalone EXE strictly under 2.0 GB — installs Nue + autonomous desktop agent
-; + Qwen3.5-0.8B Vision + Kokoro-82M TTS + Parakeet STT + Silero VAD + native helper
+; + Nue-Vision-0.8B Vision + Kokoro-82M TTS + Parakeet STT + Silero VAD + native helper
 ; + standalone updater.exe + silent VC++ runtime into "<dir>\Nue".
 
 #define MyAppName      "Nue"
@@ -75,11 +75,11 @@ Source: "..\..\backend\updater.exe";         DestDir: "{app}\backend"; Flags: ig
 Source: "..\..\backend\kokoro_tts_server.py"; DestDir: "{app}\backend"; Flags: ignoreversion
 Source: "..\..\src\nue_agent\*";             DestDir: "{app}\src\nue_agent"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__\*,*.pyc,tests\*"
 
-; Local llama.cpp runtime + Qwen3.5-0.8B Vision + Silero VAD + Kokoro FP32 + Parakeet STT
+; Local llama.cpp runtime + Nue-Vision-0.8B Vision + Silero VAD + Kokoro FP32 + Parakeet STT
 Source: "..\..\Nue\runtime\vision\*";                                DestDir: "{app}\Nue\runtime\vision";          Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "ggml-vulkan.dll"
 Source: "..\..\Nue\runtime\models\silero_vad.onnx";                  DestDir: "{app}\Nue\runtime\models";          Flags: ignoreversion
-Source: "..\..\Nue\runtime\models\llm\Qwen3.5-0.8B-Q4_K_S.gguf";     DestDir: "{app}\Nue\runtime\models\llm";      Flags: ignoreversion
-Source: "..\..\Nue\runtime\models\llm-vision\Qwen3.5-0.8B-mmproj-F16.gguf"; DestDir: "{app}\Nue\runtime\models\llm-vision"; Flags: ignoreversion
+Source: "..\..\Nue\runtime\models\llm\Nue-Vision-0.8B.gguf";     DestDir: "{app}\Nue\runtime\models\llm";      Flags: ignoreversion
+Source: "..\..\Nue\runtime\models\llm-vision\Nue-Vision-0.8B-mmproj.gguf"; DestDir: "{app}\Nue\runtime\models\llm-vision"; Flags: ignoreversion
 Source: "..\..\Nue\runtime\speech\kokoro\kokoro-v1.0.onnx";          DestDir: "{app}\Nue\runtime\speech\kokoro";   Flags: ignoreversion
 Source: "..\..\Nue\runtime\speech\kokoro\voices-v1.0.bin";           DestDir: "{app}\Nue\runtime\speech\kokoro";   Flags: ignoreversion
 Source: "..\..\Nue\runtime\speech\parakeet\*";                       DestDir: "{app}\Nue\runtime\speech\parakeet"; Flags: ignoreversion recursesubdirs createallsubdirs
