@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-20",
+  "product": "Arch Assistant + Nue Desktop Companion",
+  "version": "3.1.0",
+  "target_size_envelope": {
+    "min_target_bundled_mb": 300,
+    "max_hard_limit_mb": 3072,
+    "policy": "No artificial padding; separate large LLM packs from core runtime."
+  },
+  "components": [
+    {
+      "name": "Electron Desktop Runtime (Arch)",
+      "product_scope": "arch",
+      "version": "45.2.3",
+      "publisher": "OpenJS Foundation / Electron",
+      "platforms": ["windows-x64", "macos-arm64", "macos-x64"],
+      "deployment": "bundled-app-local",
+      "license": "MIT",
+      "redistribution": "Permitted with LICENSE.electron.txt and LICENSES.chromium.html",
+      "required": true,
+      "fuses_hardened": [
+        "RunAsNode=Disabled",
+        "EnableNodeOptionsEnvironmentVariable=Disabled",
+        "EnableNodeCliInspectArguments=Disabled",
+        "OnlyLoadAppFromAsar=Enabled",
+        "EnableCookieEncryption=Enabled"
+      ]
+    },
+    {
+      "name": "Arch/Nue Native Rust Backends (nue_engine, nue_brain, nue_secure, nue_system, nue_automation)",
+      "product_scope": "shared",
+      "version": "2.0.0",
+      "publisher": "First-party (Arch Assistant)",
+      "platforms": ["windows-x64", "macos-arm64", "macos-x64"],
+      "deployment": "bundled-app-local",
+      "license": "MIT",
+      "required": true,
+      "notes": "Compiled to native release binaries with --remap-path-prefix; end users do not need Rustup or Cargo."
+    },
+    {
+      "name": "Microsoft Visual C++ Redistributable (x64)",
+      "product_scope": "shared",
+      "version": "14.x",
+      "publisher": "Microsoft Corporation",
+      "platforms": ["windows-x64"],
+      "deployment": "system-prerequisite",
+      "license": "Microsoft Software License Terms (Visual Studio Redistributable)",
+      "required": true,
+      "notes": "Installed only if vcruntime140.dll / vcruntime140_1.dll are missing."
+    },
+    {
+      "name": "Ollama Local Inference Runtime",
+      "product_scope": "arch",
+      "version": "0.12.9",
+      "publisher": "Ollama",
+      "platforms": ["windows-x64", "macos-arm64", "macos-x64"],
+      "deployment": "bundled-app-local",
+      "license": "MIT",
+      "required": true
+    },
+    {
+      "name": "Nue Frozen Python Runtime (PySide6 + ONNX Runtime + SoundDevice)",
+      "product_scope": "nue-only",
+      "version": "Python 3.12.10 / PySide6 6.12.1 / onnxruntime 1.31.0",
+      "publisher": "PSF / Qt Project / Microsoft",
+      "platforms": ["windows-x64", "macos-arm64", "macos-x64"],
+      "deployment": "bundled-app-local",
+      "license": "PSF-2.0 / LGPL-3.0 (Qt6/PySide6) / MIT (ONNX Runtime, SoundDevice)",
+      "required": true,
+      "notes": "Isolated frozen bundle inside Nue\\; end users do not need global Python or pip."
+    },
+    {
+      "name": "Moonshine English Small Streaming (123M) Offline STT",
+      "product_scope": "nue-only",
+      "version": "small-streaming-en / quantized_26_11_02 (moonshine-voice 0.1.6)",
+      "publisher": "Moonshine AI",
+      "source_url": "https://github.com/moonshine-ai/moonshine",
+      "platforms": ["windows-x64", "macos-arm64", "macos-x64"],
+      "deployment": "bundled-app-local",
+      "license": "MIT",
+      "installed_size_mb": 135.9,
+      "required": true,
+      "sha256_key_files": {
+        "decoder_kv.ort": "e4fae3869851b861177b5e1619c77ec9262365b2747ec322298d11753e88b38d",
+        "encoder.ort": "f61486dc7b017cee99196366dcc977a173f45f2f387b0b7977695d0f0565d234",
+        "tokenizer.bin": "6884b35fd6377d4c4d32336a0bc152f36b64d1e45b6503683cdc238250a8472d"
+      },
+      "notes": "STRICTLY NUE-ONLY. Never loaded or initialized by Arch."
+    },
+    {
+      "name": "Kokoro-82M v1.0 INT8 ONNX + 10-Voice Pack",
+      "product_scope": "nue-only",
+      "version": "v1.0 (int8 ONNX + voices-v1.0.bin, kokoro-onnx 0.6.1)",
+      "publisher": "hexgrad (weights) / thewh1teagle (ONNX runtime wrapper)",
+      "source_url": "https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0",
+      "platforms": ["windows-x64", "macos-arm64", "macos-x64"],
+      "deployment": "bundled-app-local",
+      "license": "Apache-2.0 (Kokoro-82M weights) / MIT (kokoro-onnx)",
+      "installed_size_mb": 115.0,
+      "required": true,
+      "sha256_key_files": {
+        "kokoro-v1.0.int8.onnx": "6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb",
+        "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"
+      },
+      "gpl_compliance_notice": "kokoro-onnx depends on phonemizer/espeakng-loader which loads eSpeak NG (GPL-3.0) as a dynamically loaded shared library for G2P phonemization. Full GPL-3.0 text is retained in Nue/licenses/GPL-3.0.txt; owner should review GPL-3.0 notice/source obligations for public commercial redistribution or substitute a permissive G2P phonemizer.",
+      "notes": "STRICTLY NUE-ONLY. Never loaded or initialized by Arch. Pinned to CPUExecutionProvider to avoid Intel iGPU DirectML ConvTranspose error 80070057."
+    }
+  ]
+}

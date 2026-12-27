@@ -1,0 +1,15 @@
+[package]
+name = "nue_engine"
+description = "Unified Rust HTTP backend for Arch and Nue"
+version = "2.0.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", features = ["blocking", "json"] }
+sha2 = "0.10"
+getrandom = "0.2"
+nue_automation = { path = "../nue_automation" }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key>
+  <string>Arch &amp; Nue</string>
+  <key>CFBundleIdentifier</key>
+  <string>ke.co.archai.companion</string>
+  <key>CFBundleVersion</key>
+  <string>310</string>
+  <key>CFBundleShortVersionString</key>
+  <string>3.1.0</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Nue uses the microphone for foreground voice questions and in-app dictation when you tap the mic button.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Nue uses on-device speech recognition for foreground dictation and voice requests.</string>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>Nue reads only screenshots or images you explicitly select to perform on-device Vision OCR.</string>
+</dict>
+</plist>

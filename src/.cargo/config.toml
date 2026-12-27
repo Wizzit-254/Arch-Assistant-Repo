@@ -1,0 +1,2 @@
+[env]
+ORT_SKIP_DOWNLOAD = "1"

@@ -1,0 +1,7 @@
+[package]
+name = "nue_tts"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+serde_json = { workspace = true }

@@ -1,0 +1,9 @@
+[package]
+name = "nue_system"
+description = "System inspection and optimization for Nue (native Windows API)"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }

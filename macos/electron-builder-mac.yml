@@ -1,0 +1,43 @@
+appId: ke.co.archai.assistant
+productName: Arch Assistant
+copyright: Copyright © 2026 Trevor Mwengi Kising'u
+directories:
+  app: ../Arch
+  output: ../dist-macos
+asar: true
+mac:
+  category: public.app-category.productivity
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: ./entitlements.mac.plist
+  entitlementsInherit: ./entitlements.mac.plist
+  extendInfo:
+    NSMicrophoneUsageDescription: "Nue uses your microphone only while you actively invoke voice input or dictation."
+    NSScreenCaptureUsageDescription: "Nue inspects the active window only when you ask a screen question or enable a live action."
+    NSAppleEventsUsageDescription: "Nue uses optional user-approved automation only for explicitly supported desktop actions."
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+dmg:
+  title: Arch Assistant
+  contents:
+    - x: 140
+      y: 180
+      type: file
+    - x: 410
+      y: 180
+      type: link
+      path: /Applications
+extraResources:
+  - from: ../backend-macos
+    to: backend
+  - from: ../prompts
+    to: prompts
+  - from: ../models.json
+    to: models.json
+  - from: ../Config.json
+    to: Config.json
+  - from: ../docs
+    to: docs

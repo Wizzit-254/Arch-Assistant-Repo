@@ -1,0 +1,59 @@
+name: Build macOS DMG & iOS Companion
+
+on:
+  push:
+    branches:
+      - v3.1.0-macos-dmg
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "macOS architecture (arm64 or x64)"
+        default: "arm64"
+        required: true
+      release_tag:
+        description: "Optional GitHub Release tag to attach the built .dmg to (e.g. v3.1.0)"
+        default: "v3.1.0"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-dmg:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build native macOS .dmg installer (Arch Assistant.app + Nue.app)
+        env:
+          APP_VERSION: "3.1.0"
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+        run: |
+          chmod +x macos/build_macos_dmg.sh
+          ./macos/build_macos_dmg.sh "${{ github.event.inputs.arch || 'arm64' }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-assistant-macos-dmg-${{ github.event.inputs.arch || 'arm64' }}
+          path: |
+            dist-macos/*.dmg
+            dist-macos/*.dmg.sha256
+      - name: Upload .dmg to GitHub Release v3.1.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.release_tag || 'v3.1.0' }}"
+          gh release upload "$TAG" dist-macos/*.dmg dist-macos/*.dmg.sha256 --clobber
+
+  verify-ios-source:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Type-check iOS SwiftUI companion source against iOS SDK
+        run: |
+          SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          swiftc -typecheck -parse-as-library -sdk "$SDK_PATH" -target arm64-apple-ios17.0-simulator ios/ArchNueCompanion/ArchNueCompanionApp.swift
