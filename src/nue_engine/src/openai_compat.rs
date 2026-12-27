@@ -337,14 +337,14 @@ pub fn handle_openai_passthrough(
         crate::set_online_reachable(false);
     }
 
-    // 2. Offline multimodal image_url -> lazy local vision sidecar (Qwen3.5-0.8B + mmproj).
+    // 2. Offline multimodal image_url -> lazy local vision sidecar (Nue-Vision-0.8B + mmproj).
     if messages_have_image_url(&messages) {
         if forward_vision_sidecar(payload, stream, cors_origin, want_stream) {
             return;
         }
     }
 
-    // 3. Offline tools / response_format -> local GGUF (`qwen3`/`luna`/`mushy`) adapted back to OpenAI format.
+    // 3. Offline tools / response_format -> local GGUF (`canto`/`luna`/`mushy`) adapted back to OpenAI format.
     let tools_arr = payload
         .get("tools")
         .and_then(|v| v.as_array())
@@ -384,7 +384,7 @@ pub fn handle_openai_passthrough(
     let persona_name = match requested_model.to_ascii_lowercase().as_str() {
         m if m.contains("fable") || m.contains("lithos") => "fable",
         m if m.contains("mushy") || m.contains("chen") || m.contains("fennec") => "mushy",
-        m if m.contains("qwen") || m.contains("math") || m.contains("code") || m.contains("wun") => "qwen3",
+        m if m.contains("canto") || m.contains("math") || m.contains("code") || m.contains("wun") => "canto",
         _ => "luna",
     };
     let temp = payload.get("temperature").and_then(|v| v.as_f64()).unwrap_or(0.2);

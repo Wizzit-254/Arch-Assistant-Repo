@@ -13,9 +13,9 @@ Arch is an **offline-first, all-around educational and general-purpose desktop A
 | :---: | :---: |
 | ![Arch Offline Misconception Diagnostic](docs/screenshots/arch-socratic-offline.png) | ![Arch Thinking Tiers](docs/screenshots/arch-model-tiers.png) |
 
-| Blended Learning Skills Panel (`Settings → Learning Skills`) | Native Kiswahili Localization (11 UI Languages) |
+| Blended Learning Skills Panel (`Settings → Learning Skills`) | Native Arabic Localization (11 UI Languages, RTL) |
 | :---: | :---: |
-| ![Arch Learning Skills Settings](docs/screenshots/arch-learning-skills.png) | ![Arch Kiswahili UI](docs/screenshots/arch-kiswahili.png) |
+| ![Arch Learning Skills Settings](docs/screenshots/arch-learning-skills.png) | ![Arch Arabic RTL UI](docs/screenshots/arch-arabic.png) |
 
 | Nue Screen-Aware Offline Voice Study Companion |
 | :---: |
@@ -43,12 +43,12 @@ Arch is an **offline-first, all-around educational and general-purpose desktop A
 
 | Tier | Guidance | Underlying Open-Weight Model | Quantization & Size | License | Runtime |
 | --- | --- | --- | --- | --- | --- |
-| **Canto** *(Fast)* | Quick explanations, concept checks, summaries, everyday study | `unsloth/Qwen3-1.7B-GGUF` | `Q4_K_M` (`1,056.1 MB`) | Apache-2.0 | In-process `llama.cpp` (`127.0.0.1:11435`) |
-| **Fennec** *(Reliable / Medium)* | Balanced multi-step reasoning, science, writing, coursework | Shares `Qwen3-1.7B-Q4_K_M` weights *(intentional trade-off)* | Shared (`+0 MB` extra) | Apache-2.0 | In-process `llama.cpp` + deeper reasoning protocol |
-| **Lithos** *(High Thinking)* | Deep, deliberate reasoning for difficult math, proofs & technical problems | `Qwen/Qwen2.5-Math-1.5B-Instruct` (`bartowski`) | `IQ4_XS` (`854.2 MB`) | Apache-2.0 | Lazy `llama.cpp` sidecar (`127.0.0.1:11437`), idle-reaped after 180s |
+| **Canto** *(Fast)* | Quick explanations, concept checks, summaries, everyday study | `Canto-Fennec-1.7B.gguf` *(local open-weight 1.7B)* | `Q4_K_M` (`1,056.1 MB`) | Apache-2.0 | In-process `llama.cpp` (`127.0.0.1:11435`) |
+| **Fennec** *(Reliable / Medium)* | Balanced multi-step reasoning, science, writing, coursework | Shares `Canto-Fennec-1.7B` weights *(intentional trade-off)* | Shared (`+0 MB` extra) | Apache-2.0 | In-process `llama.cpp` + deeper reasoning protocol |
+| **Lithos** *(High Thinking)* | Deep, deliberate reasoning for difficult math, proofs & technical problems | `Lithos-Math-1.5B.gguf` *(local open-weight 1.5B math)* (`bartowski`) | `IQ4_XS` (`854.2 MB`) | Apache-2.0 | Lazy `llama.cpp` sidecar (`127.0.0.1:11437`), idle-reaped after 180s |
 | **Optional Online** *(BYOK)* | Optional cloud escalation & web grounding when Offline-Only is off | `nvidia/nemotron-3.5-super-vl:free` (OpenAI-compatible gateway) | Cloud (optional) | Provider terms | Disabled automatically in Offline-Only mode; keys DPAPI-encrypted |
 
-*Why Canto & Fennec share weights:* Sharing `Qwen3-1.7B-Q4_K_M.gguf` while differentiating thinking budgets and system protocols saves **1,056.1 MB** of student disk space and avoids double-loading weights on 8 GB laptops — keeping `ArchAssistantSetup-x64.exe` strictly under `2.0 GiB`.
+*Why Canto & Fennec share weights:* Sharing `Canto-Fennec-1.7B.gguf` while differentiating thinking budgets and system protocols saves **1,056.1 MB** of student disk space and avoids double-loading weights on 8 GB laptops — keeping `ArchAssistantSetup-x64.exe` strictly under `2.0 GiB`.
 
 ### Nue Local Voice & Screen Stack (Windows x64)
 
@@ -57,7 +57,7 @@ Arch is an **offline-first, all-around educational and general-purpose desktop A
 | **Offline Speech-to-Text** | Parakeet TDT 0.6B v3 (INT8 ONNX via `onnx_asr`) | `629.4 MB` | CC-BY-4.0 |
 | **Voice Activity & Barge-In** | Silero VAD (ONNX) — cuts off narration in ~15 ms when you speak | `1.7 MB` | MIT |
 | **Offline Text-to-Speech** | Kokoro-82M v1.0 (FP32 ONNX, 10 English voices, `bm_fable` default) | `337.4 MB` | Apache-2.0 / MIT (eSpeak NG: GPL-3.0) |
-| **Offline Vision & Text** | `Qwen/Qwen3.5-0.8B` (`Q4_K_S` + on-demand `mmproj-F16`, idle-reaped 180s) | `677.3 MB` | Apache-2.0 |
+| **Offline Vision & Text** | `Nue-Vision-0.8B.gguf` *(local open-weight 0.8B)* (`Q4_K_S` + on-demand `mmproj-F16`, idle-reaped 180s) | `677.3 MB` | Apache-2.0 |
 | **Safety & Privacy Controls** | Visible pill state indicator, on-demand screen capture only (no recordings), Escape instant-stop, deterministic Tier 0–3 confirmation gate (`src/nue_engine/src/policy.rs`, `src/nue_agent/safety/`) | Built-in | First-party |
 
 ---
@@ -158,7 +158,7 @@ powershell -ExecutionPolicy Bypass -File setup\installer\build_separate_installe
 
 In accordance with **ConstructEd 2026** guidelines:
 - **AI-assisted engineering:** AI coding assistants were used during development for Rust/JavaScript/Python refactoring, writing automated test harnesses (`test_updater_e2e.py`, `benchmarks/run_eval.py`), and technical documentation review. Every binary, test, benchmark, installer, and UI workflow was compiled, executed, and verified directly on real hardware by the project author.
-- **Open-weight runtime models:** Arch & Nue run open-weight third-party models (`Qwen3-1.7B`, `Qwen2.5-Math-1.5B-Instruct`, `Qwen3.5-0.8B`, `Parakeet TDT 0.6B v3`, `Kokoro-82M`, `Silero VAD`) locally under their respective open licenses (Apache-2.0, CC-BY-4.0, MIT). No model weights are claimed to be trained from scratch.
+- **Open-weight runtime models:** Arch & Nue run open-weight third-party models (`Canto-Fennec-1.7B`, `Lithos-Math-1.5B`, `Nue-Vision-0.8B`, `Parakeet TDT 0.6B v3`, `Kokoro-82M`, `Silero VAD`) locally under their respective open licenses (Apache-2.0, CC-BY-4.0, MIT). No model weights are claimed to be trained from scratch.
 
 ---
 

@@ -94,13 +94,13 @@ def run_self_test() -> int:
     paths = resolve_runtime_paths()
     _record(
         "runtime_paths",
-        (paths.parakeet_dir / "encoder-model.int8.onnx").is_file() and paths.kokoro_dir.is_dir() and paths.qwen_model_path.is_file(),
+        (paths.parakeet_dir / "encoder-model.int8.onnx").is_file() and paths.kokoro_dir.is_dir() and paths.vision_model_path.is_file(),
         {
             "nue_dir": str(paths.nue_dir),
             "parakeet_exists": (paths.parakeet_dir / "encoder-model.int8.onnx").is_file(),
             "kokoro_exists": paths.kokoro_dir.is_dir(),
-            "qwen_0_8b_exists": paths.qwen_model_path.is_file(),
-            "qwen_mmproj_exists": paths.qwen_mmproj_path.is_file(),
+            "nue_vision_exists": paths.vision_model_path.is_file(),
+            "nue_mmproj_exists": paths.vision_mmproj_path.is_file(),
             "nue_vision_exists": paths.nue_vision_exe.is_file(),
             "assets_exists": paths.assets_dir.is_dir(),
         },
@@ -222,7 +222,7 @@ def run_self_test() -> int:
 
             # Productivity, Memory, Routines, Dictation Personalization & MCP JSON-RPC check
             db.add_task("Ship Nue release")
-            db.add_note("Qwen3.5-0.8B is pre-installed")
+            db.add_note("Nue-Vision-0.8B is pre-installed")
             h = db.track_habit("Coding", today_iso_date())
             rem_ts, rem_lbl = parse_reminder_time("in 10 minutes")
             if rem_ts is not None:
@@ -238,7 +238,7 @@ def run_self_test() -> int:
             mcp_tools = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, db, tmp_path)
             prod_ok = (
                 len(db.list_tasks()) == 1
-                and len(db.search_notes("Qwen3.5")) == 1
+                and len(db.search_notes("Nue-Vision")) == 1
                 and h["streak"] == 1
                 and rem_ts is not None
                 and "6" in repaired

@@ -1,5 +1,5 @@
 """Authenticated local bridge to `nue_engine` (Online Kilo Code) + managed pre-installed
-local `Qwen3.5-0.8B` text/vision server (`nue_vision.exe` on 127.0.0.1:9338) + fallback Ollama.
+local `Nue-Vision-0.8B` text/vision server (`nue_vision.exe` on 127.0.0.1:9338) + fallback Ollama.
 
 Security:
   - Strictly loopback-only (`127.0.0.1`).
@@ -8,7 +8,7 @@ Security:
     CSPRNG token generated when Nue spawns `nue_engine.exe`).
   - Enforces `assert_egress_allowed` before every HTTP request.
   - Never prints or logs Bearer tokens or API keys.
-  - Pre-installed `Qwen3.5-0.8B-Q4_K_S.gguf` is the sole local built-in model (zero extra model options).
+  - Pre-installed `Nue-Vision-0.8B.gguf` is the sole local built-in model (zero extra model options).
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ from . import DEFAULT_BRAIN_URL, DEFAULT_ENGINE_URL
 from .config import RuntimePaths, assert_egress_allowed, resolve_runtime_paths
 
 ARCH_OLLAMA_URL = "http://127.0.0.1:11435"
-LOCAL_QWEN_PORT = 9338
-LOCAL_QWEN_URL = f"http://127.0.0.1:{LOCAL_QWEN_PORT}"
+LOCAL_VISION_PORT = 9338
+LOCAL_VISION_URL = f"http://127.0.0.1:{LOCAL_VISION_PORT}"
 
 
 class _DATA_BLOB(ctypes.Structure):
@@ -92,14 +92,14 @@ def read_dpapi_session_token() -> Optional[str]:
         return None
 
 
-class LocalQwenSupervisor:
-    """Silently manages the pre-installed `Qwen3.5-0.8B` local server (`nue_vision.exe`).
+class LocalCanto-FennecSupervisor:
+    """Silently manages the pre-installed `Nue-Vision-0.8B` local server (`nue_vision.exe`).
 
     Runs strictly on loopback `127.0.0.1:9338` with bounded CPU threads so an 8 GB / i3
     laptop stays lag-free, and automatically terminates cleanly when Nue exits.
     """
 
-    def __init__(self, paths: RuntimePaths, port: int = LOCAL_QWEN_PORT) -> None:
+    def __init__(self, paths: RuntimePaths, port: int = LOCAL_VISION_PORT) -> None:
         self.paths = paths
         self.port = int(port)
         self.base_url = f"http://127.0.0.1:{self.port}"
@@ -111,11 +111,11 @@ class LocalQwenSupervisor:
 
     @property
     def model_available(self) -> bool:
-        return self.paths.qwen_model_path.is_file() and self.paths.nue_vision_exe.is_file()
+        return self.paths.vision_model_path.is_file() and self.paths.nue_vision_exe.is_file()
 
     @property
     def vision_available(self) -> bool:
-        return self.model_available and self.paths.qwen_mmproj_path.is_file()
+        return self.model_available and self.paths.vision_mmproj_path.is_file()
 
     @property
     def last_error(self) -> str:
@@ -136,7 +136,7 @@ class LocalQwenSupervisor:
         if self.is_healthy(timeout=0.4):
             return True
         if not self.model_available:
-            self._last_error = "Pre-installed Qwen3.5-0.8B model or vision runtime not found."
+            self._last_error = "Pre-installed Nue-Vision-0.8B model or vision runtime not found."
             return False
 
         with self._lock:
@@ -145,8 +145,8 @@ class LocalQwenSupervisor:
 
             if self._proc is None or self._proc.poll() is not None:
                 exe = self.paths.nue_vision_exe
-                model = self.paths.qwen_model_path
-                mmproj = self.paths.qwen_mmproj_path
+                model = self.paths.vision_model_path
+                mmproj = self.paths.vision_mmproj_path
 
                 # Keep threads conservative so GUI + audio stay 100% smooth on low-core CPUs
                 cores = os.cpu_count() or 4
@@ -188,7 +188,7 @@ class LocalQwenSupervisor:
                     )
                     self._last_error = ""
                 except Exception as exc:
-                    self._last_error = f"Failed to launch Qwen3.5-0.8B server: {exc}"
+                    self._last_error = f"Failed to launch Nue-Vision-0.8B server: {exc}"
                     return False
 
         deadline = time.monotonic() + max(2.0, wait_seconds)
@@ -196,10 +196,10 @@ class LocalQwenSupervisor:
             if self.is_healthy(timeout=0.5):
                 return True
             if self._proc is not None and self._proc.poll() is not None:
-                self._last_error = f"Qwen3.5-0.8B server exited with code {self._proc.returncode}"
+                self._last_error = f"Nue-Vision-0.8B server exited with code {self._proc.returncode}"
                 return False
             time.sleep(0.25)
-        self._last_error = "Timed out waiting for Qwen3.5-0.8B local server to become ready."
+        self._last_error = "Timed out waiting for Nue-Vision-0.8B local server to become ready."
         return False
 
     def shutdown(self) -> None:
@@ -219,7 +219,7 @@ class LocalQwenSupervisor:
 
 class EngineBridge:
     """Manages connectivity to `nue_engine` (Online Kilo Code), pre-installed local
-    `Qwen3.5-0.8B` (`nue_vision.exe` on 9338), and optional Ollama fallback."""
+    `Nue-Vision-0.8B` (`nue_vision.exe` on 9338), and optional Ollama fallback."""
 
     def __init__(
         self,
@@ -230,7 +230,7 @@ class EngineBridge:
         self.paths = paths or resolve_runtime_paths()
         self.engine_url = engine_url.rstrip("/")
         self.brain_url = brain_url.rstrip("/")
-        self.local_qwen = LocalQwenSupervisor(self.paths)
+        self.local_vision = LocalCanto-FennecSupervisor(self.paths)
         self._lock = threading.RLock()
         self._spawned_proc: Optional[subprocess.Popen] = None
         self._spawned_token: Optional[str] = None
@@ -321,17 +321,17 @@ class EngineBridge:
             time.sleep(0.2)
         return False
 
-    def ensure_local_qwen_running(self, wait_seconds: float = 12.0) -> bool:
-        return self.local_qwen.ensure_running(wait_seconds=wait_seconds)
+    def ensure_local_vision_running(self, wait_seconds: float = 12.0) -> bool:
+        return self.local_vision.ensure_running(wait_seconds=wait_seconds)
 
     def refresh_status(self, offline_only: bool) -> str:
-        """Determine live Online (Kilo) vs Pre-installed Local (Qwen3.5-0.8B) status."""
+        """Determine live Online (Kilo) vs Pre-installed Local (Nue-Vision-0.8B) status."""
         import requests
 
         if offline_only:
             self._last_online_reachable = False
-            q_ready = self.local_qwen.is_healthy(timeout=0.35) or self.local_qwen.model_available
-            self._last_mode_label = "Offline · Qwen3.5-0.8B" if q_ready else "Offline · Local"
+            q_ready = self.local_vision.is_healthy(timeout=0.35) or self.local_vision.model_available
+            self._last_mode_label = "Offline · Nue-Vision-0.8B" if q_ready else "Offline · Local"
             return self._last_mode_label
 
         if self.is_engine_healthy(timeout=0.5):
@@ -349,8 +349,8 @@ class EngineBridge:
             except Exception:
                 pass
 
-        if self.local_qwen.model_available:
-            self._last_mode_label = "Offline · Qwen3.5-0.8B"
+        if self.local_vision.model_available:
+            self._last_mode_label = "Offline · Nue-Vision-0.8B"
             return self._last_mode_label
 
         self._last_mode_label = "Local Ready"
@@ -358,7 +358,7 @@ class EngineBridge:
 
     def shutdown(self) -> None:
         """Terminate child servers cleanly."""
-        self.local_qwen.shutdown()
+        self.local_vision.shutdown()
         with self._lock:
             proc = self._spawned_proc
             self._spawned_proc = None
@@ -372,7 +372,7 @@ class EngineBridge:
                 except Exception:
                     pass
 
-    def _call_local_qwen(
+    def _call_local_vision(
         self,
         messages: list[dict[str, Any]],
         temperature: float = 0.25,
@@ -382,12 +382,12 @@ class EngineBridge:
     ) -> Optional[dict[str, Any]]:
         import requests
 
-        if not self.local_qwen.ensure_running(wait_seconds=12.0):
+        if not self.local_vision.ensure_running(wait_seconds=12.0):
             return None
         if cancel_event is not None and cancel_event.is_set():
             return {"ok": False, "content": "", "tool_calls": [], "source": "cancelled", "error": "Cancelled"}
 
-        url = f"{self.local_qwen.base_url}/v1/chat/completions"
+        url = f"{self.local_vision.base_url}/v1/chat/completions"
         assert_egress_allowed(url, offline_only=True)
 
         # Normalize messages (strip tool_calls history if incompatible)
@@ -404,7 +404,7 @@ class EngineBridge:
             resp = requests.post(
                 url,
                 json={
-                    "model": "qwen3.5-0.8b",
+                    "model": "nue-vision-0.8b",
                     "messages": clean_msgs,
                     "temperature": temperature,
                     "max_tokens": max_tokens,
@@ -417,18 +417,18 @@ class EngineBridge:
                 choice = (data.get("choices") or [{}])[0]
                 msg = choice.get("message") or {}
                 content = str(msg.get("content") or "").strip()
-                # Strip any <think>...</think> blocks emitted by Qwen3.5 reasoning tags
+                # Strip any <think>...</think> blocks emitted by Nue-Vision reasoning tags
                 if "</think>" in content:
                     content = content.split("</think>", 1)[-1].strip()
                 if content:
-                    self._last_mode_label = "Offline · Qwen3.5-0.8B"
+                    self._last_mode_label = "Offline · Nue-Vision-0.8B"
                     if on_text_chunk:
                         on_text_chunk(content)
                     return {
                         "ok": True,
                         "content": content,
                         "tool_calls": [],
-                        "source": "local:qwen3.5-0.8b",
+                        "source": "local:nue-vision-0.8b",
                         "error": "",
                     }
         except Exception:
@@ -444,7 +444,7 @@ class EngineBridge:
         cancel_event: Optional[threading.Event] = None,
     ) -> dict[str, Any]:
         """Run multimodal screen understanding via Online Kilo (when online) or pre-installed
-        local Qwen3.5-0.8B vision (`mmproj`) offline."""
+        local Nue-Vision-0.8B vision (`mmproj`) offline."""
         b64 = base64.b64encode(image_png_bytes).decode("ascii")
         user_content: list[dict[str, Any]] = [
             {"type": "text", "text": prompt},
@@ -456,12 +456,12 @@ class EngineBridge:
         msgs.append({"role": "user", "content": user_content})
 
         if offline_only:
-            q_res = self._call_local_qwen(msgs, temperature=0.2, max_tokens=360, cancel_event=cancel_event)
+            q_res = self._call_local_vision(msgs, temperature=0.2, max_tokens=360, cancel_event=cancel_event)
             if q_res is not None:
                 return q_res
-            return {"ok": False, "content": "", "tool_calls": [], "source": "none", "error": self.local_qwen.last_error}
+            return {"ok": False, "content": "", "tool_calls": [], "source": "none", "error": self.local_vision.last_error}
 
-        # Try Online Kilo first, then local Qwen3.5-0.8B vision
+        # Try Online Kilo first, then local Nue-Vision-0.8B vision
         online_res = self.chat_completion(
             messages=msgs,
             offline_only=False,
@@ -472,7 +472,7 @@ class EngineBridge:
         if online_res.get("ok"):
             return online_res
 
-        q_res = self._call_local_qwen(msgs, temperature=0.2, max_tokens=360, cancel_event=cancel_event)
+        q_res = self._call_local_vision(msgs, temperature=0.2, max_tokens=360, cancel_event=cancel_event)
         if q_res is not None:
             return q_res
         return online_res
@@ -487,13 +487,13 @@ class EngineBridge:
         on_text_chunk: Optional[Callable[[str], None]] = None,
     ) -> dict[str, Any]:
         """Run a chat completion via Online Kilo (`nue_engine`) when online, or directly via
-        the pre-installed local `Qwen3.5-0.8B` model (`127.0.0.1:9338`) when offline.
+        the pre-installed local `Nue-Vision-0.8B` model (`127.0.0.1:9338`) when offline.
         """
         import requests
 
-        # 0. Strict Offline-Only mode -> prefer pre-installed local Qwen3.5-0.8B immediately!
-        if offline_only and self.local_qwen.model_available:
-            q_res = self._call_local_qwen(
+        # 0. Strict Offline-Only mode -> prefer pre-installed local Nue-Vision-0.8B immediately!
+        if offline_only and self.local_vision.model_available:
+            q_res = self._call_local_vision(
                 messages=messages,
                 temperature=temperature,
                 cancel_event=cancel_event,
@@ -537,7 +537,7 @@ class EngineBridge:
                     self._last_mode_label = (
                         "Online · Kilo"
                         if ("nemotron" in model_used.lower() or "online" in model_used.lower())
-                        else "Offline · Qwen3.5-0.8B"
+                        else "Offline · Nue-Vision-0.8B"
                     )
                     if content or tool_calls:
                         if content and on_text_chunk:
@@ -593,9 +593,9 @@ class EngineBridge:
         if cancel_event is not None and cancel_event.is_set():
             return {"ok": False, "content": "", "tool_calls": [], "source": "cancelled", "error": "Cancelled"}
 
-        # 3. Seamless offline fallback: Pre-installed local Qwen3.5-0.8B (`127.0.0.1:9338`)
-        if self.local_qwen.model_available:
-            q_res = self._call_local_qwen(
+        # 3. Seamless offline fallback: Pre-installed local Nue-Vision-0.8B (`127.0.0.1:9338`)
+        if self.local_vision.model_available:
+            q_res = self._call_local_vision(
                 messages=messages,
                 temperature=temperature,
                 cancel_event=cancel_event,
@@ -645,7 +645,7 @@ class EngineBridge:
             "content": "",
             "tool_calls": [],
             "source": "none",
-            "error": "No online or local Qwen3.5-0.8B model server responded.",
+            "error": "No online or local Nue-Vision-0.8B model server responded.",
         }
 
     def _pick_ollama_model(self, base_url: str, offline_only: bool) -> Optional[str]:
@@ -661,7 +661,7 @@ class EngineBridge:
             names = [str(m.get("name") or "").strip() for m in models if m.get("name")]
             if not names:
                 return None
-            for preferred in ("qwen3.5", "luna", "wun-lite", "mushy", "qwen"):
+            for preferred in ("nue-vision", "luna", "wun-lite", "mushy", "canto"):
                 for n in names:
                     if preferred in n.lower():
                         return n

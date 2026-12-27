@@ -213,7 +213,7 @@ def main() -> int:
         (arch_dir / "Config.json").write_text('{"profile":{"nickname":"StudentA"}}', encoding="utf-8")
         (arch_dir / "Arch" / "chats.json").write_text('[{"id":"c1","title":"Physics Lab"}]', encoding="utf-8")
         (arch_dir / "skills" / "installed.json").write_text('{"skills":[{"id":"custom-study"}]}', encoding="utf-8")
-        (arch_dir / "Nue" / "runtime" / "models" / "llm" / "Qwen3-1.7B-Q4_K_M.gguf").write_bytes(b"GGUF_PRESERVED_WEIGHTS")
+        (arch_dir / "Nue" / "runtime" / "models" / "llm" / "Canto-Fennec-1.7B.gguf").write_bytes(b"GGUF_PRESERVED_WEIGHTS")
         shutil.copy2(UPDATER_BIN, arch_dir / "backend" / "updater.exe")
 
         # Seed existing Nue install (including updater.exe INSIDE install_dir + user data!)
@@ -223,7 +223,7 @@ def main() -> int:
         (nue_dir / "Nue" / "Nue.exe").write_bytes(b"MZ_OLD_NUE_V1")
         (nue_dir / "INSTALLED_VERSION.txt").write_text("3.5.0-v1", encoding="utf-8")
         (nue_dir / "Nue" / "memory" / "routines.json").write_text('{"routines":["study-timer"]}', encoding="utf-8")
-        (nue_dir / "Nue" / "runtime" / "models" / "llm" / "Qwen3.5-0.8B-Q4_K_S.gguf").write_bytes(b"GGUF_NUE_PRESERVED")
+        (nue_dir / "Nue" / "runtime" / "models" / "llm" / "Nue-Vision-0.8B.gguf").write_bytes(b"GGUF_NUE_PRESERVED")
         shutil.copy2(UPDATER_BIN, nue_dir / "backend" / "updater.exe")
 
         # Seed local state files matching v1 (HEAD fallback — no manifest yet)
@@ -307,7 +307,7 @@ def main() -> int:
         assert json.loads((arch_dir / "Config.json").read_text(encoding="utf-8"))["profile"]["nickname"] == "StudentA"
         assert "Physics Lab" in (arch_dir / "Arch" / "chats.json").read_text(encoding="utf-8")
         assert "custom-study" in (arch_dir / "skills" / "installed.json").read_text(encoding="utf-8")
-        assert (arch_dir / "Nue" / "runtime" / "models" / "llm" / "Qwen3-1.7B-Q4_K_M.gguf").read_bytes() == b"GGUF_PRESERVED_WEIGHTS"
+        assert (arch_dir / "Nue" / "runtime" / "models" / "llm" / "Canto-Fennec-1.7B.gguf").read_bytes() == b"GGUF_PRESERVED_WEIGHTS"
         # Verify update_state.json updated
         arch_state_after = json.loads((state_dir / "arch_update_state.json").read_text(encoding="utf-8"))
         assert arch_state_after["etag"] == '"arch-v2"'
@@ -350,7 +350,7 @@ def main() -> int:
         time.sleep(0.5)
         assert (nue_dir / "Nue" / "Nue.exe").read_bytes() == b"MZ_MOCK_UPDATED_BINARY_3.6.0-v2"
         assert "study-timer" in (nue_dir / "Nue" / "memory" / "routines.json").read_text(encoding="utf-8")
-        assert (nue_dir / "Nue" / "runtime" / "models" / "llm" / "Qwen3.5-0.8B-Q4_K_S.gguf").read_bytes() == b"GGUF_NUE_PRESERVED"
+        assert (nue_dir / "Nue" / "runtime" / "models" / "llm" / "Nue-Vision-0.8B.gguf").read_bytes() == b"GGUF_NUE_PRESERVED"
         nue_state_after = json.loads((state_dir / "nue_update_state.json").read_text(encoding="utf-8"))
         assert nue_state_after["etag"] == '"nue-v2"'
         assert nue_state_after["sha256"] == sha256_file(nue_v2)

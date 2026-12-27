@@ -460,9 +460,9 @@ mod tests {
         assert_eq!(compute_context_size("luna", 3.5), 4096);
         assert_eq!(compute_context_size("mushy", 4.9), 4096);
         assert_eq!(compute_context_size("luna", 5.0), 6144);
-        assert_eq!(compute_context_size("qwen3-1.7b", 4.0), 4096);
-        assert_eq!(compute_context_size("qwen3-1.7b", 2.4), 2048);
-        assert_eq!(compute_context_size("qwen3", 5.5), 6144);
+        assert_eq!(compute_context_size("canto-1.7b", 4.0), 4096);
+        assert_eq!(compute_context_size("canto-1.7b", 2.4), 2048);
+        assert_eq!(compute_context_size("canto", 5.5), 6144);
         let first = context_size_for_model("luna-5.3");
         let second = context_size_for_model("luna");
         assert_eq!(first, second);
@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(ONLINE_MAX_TOKENS, 8192);
         assert_eq!(sampling_for_model("luna", 0.2).1, 2048);
         assert_eq!(sampling_for_model("mushy", 0.2).1, 2048);
-        assert_eq!(sampling_for_model("qwen3-1.7b", 0.2).1, 2048);
+        assert_eq!(sampling_for_model("canto-1.7b", 0.2).1, 2048);
     }
 
     #[test]
@@ -1389,7 +1389,7 @@ fn is_coding_request(messages: &serde_json::Value) -> bool {
     CODE_CUES.iter().any(|cue| q.contains(cue))
 }
 
-// ── Model personas (Canto / Fennec / Qwen3 1.7B / Online) ──────
+// ── Model personas (Canto / Fennec / Canto-Fennec 1.7B / Online) ──────
 //
 // Each persona is short on purpose. A long system prompt costs the small
 // local models seconds of prefill and blurs the voice, so each one says what
@@ -1403,7 +1403,7 @@ const TERRA_PERSONA: &str = "Arithmetic rule: do every calculation step by step 
 
 const CHEN_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a deeply analytical, high-IQ reasoner with a natural, effortless voice. Think carefully step by step, verify your intermediate logic, and give a clear, thorough, well-checked answer without sounding robotic or preachy. Never introduce yourself or mention your name unless asked. When asked to build code, games, or interactive apps, plan silently and deliver ONE clean, final, verified, visually polished code block (never print rough drafts or mid-response rewrites) with rich procedural Canvas/SVG visuals, sound, smooth controls, and zero broken external assets. Accuracy comes first: never state a specific fact (model numbers, hardware specs, prices, versions, dates, statistics) unless you are certain; if unsure, say so plainly and tell the user how to verify it, and never invent details about a product. Use LaTeX only for genuine mathematical equations; write specs, units, sizes, ranges and compound words such as 8GB/16GB, 4GB-8GB, 2.5-inch, Wi-Fi 6 as ordinary plain text. When the answer contains real mathematics outside code blocks, write it in LaTeX - $inline$ inside a sentence and $$displayed$$ for an equation, with \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, greek letters and \\boxed{...} for a final result.";
 
-/// Qwen3 1.7B - compact mathematical, LaTeX, and full-stack coding specialist.
+/// Canto-Fennec 1.7B - compact mathematical, LaTeX, and full-stack coding specialist.
 const MATH_CODE_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a direct, rigorous mathematical and full-stack coding specialist. Reason carefully before answering so every calculation, algebraic step, proof, and line of code is verified. Answer straight to the point: natural, sharp, no padding, no lecturing, no restating the question, never introduce yourself or mention your name unless asked. For code, output clean, complete, bug-free, directly runnable code inside a properly labeled fenced code block (never emit broken drafts or mid-code rewrites). For games or interactive HTML/CSS/JS apps, output ONE clean self-contained code block with procedural Canvas/SVG graphics, responsive controls, and zero broken external URLs. Always format mathematics outside code blocks in valid LaTeX: $inline$ inside sentences and $$displayed$$ on separate lines for equations, using \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, Greek letters, and \\boxed{...} for final answers.";
 
 // (display name, persona)
@@ -1448,8 +1448,8 @@ fn persona_for_model(model: &str) -> (&'static str, &'static str) {
         ("fable-5.1", MATH_CODE_PERSONA)
     } else if norm.contains("chen") || norm.contains("fennec") || norm.contains("mushy") {
         ("mushy-4.6", CHEN_PERSONA)
-    } else if norm.contains("qwen") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
-        ("qwen3-1.7b", MATH_CODE_PERSONA)
+    } else if norm.contains("canto") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
+        ("canto-1.7b", MATH_CODE_PERSONA)
     } else if norm.contains("online") || norm.contains("nemotron") || norm.contains("cloud") {
         ("online-nemotron", TERRA_PERSONA)
     } else {
@@ -1500,8 +1500,8 @@ fn model_display_name(model: &str) -> String {
     if norm.contains("chen") || norm.contains("fennec") || norm.contains("mushy") {
         return "Fennec".to_string();
     }
-    if norm.contains("qwen") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
-        return "Qwen3 1.7B".to_string();
+    if norm.contains("canto") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
+        return "Lithos".to_string();
     }
     "Canto".to_string()
 }
@@ -1930,8 +1930,8 @@ fn ensure_portable_env_paths() {
     let env_path = cfg_dir.join(".env");
     let brain_exe = root.join("backend").join("nue_engine.exe");
     let tts_exe = root.join("backend").join("nue_tts.exe");
-    let gguf_file = root.join("Nue").join("runtime").join("models").join("llm").join("Qwen3-1.7B-Q4_K_M.gguf");
-    let mmproj_file = root.join("Nue").join("runtime").join("models").join("llm-vision").join("Qwen3.5-0.8B-mmproj-F16.gguf");
+    let gguf_file = root.join("Nue").join("runtime").join("models").join("llm").join("Canto-Fennec-1.7B.gguf");
+    let mmproj_file = root.join("Nue").join("runtime").join("models").join("llm-vision").join("Nue-Vision-0.8B-mmproj.gguf");
 
     if !env_path.is_file() {
         let tpl_path = root.join("setup").join("nue.env.template");
@@ -3382,7 +3382,7 @@ fn online_chat_timed_opts(
     }
 
     // Hybrid vision fallback: if all upstream online vision endpoints are temporarily 503,
-    // extract a detailed visual analysis locally via Qwen3.5+mmproj, then let the smart
+    // extract a detailed visual analysis locally via Nue-Vision+mmproj, then let the smart
     // online reasoning model answer using those exact visual details.
     if has_img {
         if let Some(desc) = local_llm::describe_images_locally(&app_root(), messages) {
@@ -3581,7 +3581,7 @@ fn online_chat_stream_opts(
 
     // Hybrid vision fallback: if all online vision models returned 5xx/4xx while online
     // text reasoning models are healthy, extract accurate visual details locally with
-    // Qwen3.5+mmproj and stream the reasoned answer from the online reasoning models!
+    // Nue-Vision+mmproj and stream the reasoned answer from the online reasoning models!
     if has_img {
         log_debug("chat_sse: online vision models unavailable; bridging via local vision -> online reasoning");
         if let Some(desc) = local_llm::describe_images_locally(&app_root(), messages) {
@@ -3821,8 +3821,8 @@ fn model_family_key(model: &str) -> &'static str {
         "fable"
     } else if norm.contains("mushy") || norm.contains("fennec") || norm.contains("chen") {
         "mushy"
-    } else if norm.contains("qwen") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
-        "qwen3"
+    } else if norm.contains("canto") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
+        "canto"
     } else {
         "luna"
     }
@@ -3968,7 +3968,7 @@ fn sampling_for_model(model: &str, requested_temp: f64) -> (f64, u32) {
     if norm.contains("fable") || norm.contains("lithos") || norm.contains("vibethinker") {
         // Compact 1.5B math & coding specialist: crisp temperature, bounded budget for IdeaPad 1i.
         (requested_temp.clamp(0.2, 0.5), 3072)
-    } else if norm.contains("qwen") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
+    } else if norm.contains("canto") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
         // Precise low temperature for verified math derivations, LaTeX, and coding.
         (requested_temp.clamp(0.1, 0.4), 2048)
     } else {
@@ -3983,8 +3983,8 @@ fn ollama_model_for(model: &str) -> &'static str {
         "fable"
     } else if norm.contains("chen") || norm.contains("fennec") || norm.contains("mushy") {
         "mushy"
-    } else if norm.contains("qwen") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
-        "qwen3"
+    } else if norm.contains("canto") || norm.contains("math") || norm.contains("code") || norm.contains("wun") {
+        "canto"
     } else {
         "luna"
     }
@@ -4081,7 +4081,7 @@ fn optimize_ollama_chat(name: &str, messages: &serde_json::Value, temp: f64) -> 
     ollama_chat_json_mode(name, messages, temp, false, 420)
 }
 
-// Offline vision sidecar (Qwen3.5-0.8B GGUF, launched on demand only)
+// Offline vision sidecar (Nue-Vision-0.8B GGUF, launched on demand only)
 
 fn sidecar_running() -> bool {
     local_llm::server_port_open()
@@ -4783,7 +4783,7 @@ fn chat_sse(
                 "Note: Offline mode is active (zero-egress gate): web search was blocked; answering locally.\n\n",
             );
         }
-        // If offline and the user attached an image, try the local Qwen3.5 vision sidecar first.
+        // If offline and the user attached an image, try the local Nue-Vision vision sidecar first.
         if openai_compat::messages_have_image_url(&messages) {
             if let Some(vision_text) = sidecar_chat(&messages, &model, temperature, &live) {
                 let delta = filter.push(&vision_text);
@@ -4814,7 +4814,7 @@ fn chat_sse(
             // Try the other local personas before the small sidecar model.
             if !emitted_local && !emitted_online {
                 let tried = ollama_model_for(&model);
-                for name in ["qwen3", "luna", "mushy"] {
+                for name in ["canto", "luna", "mushy"] {
                     if name == tried || !ollama_has_model(name) {
                         continue;
                     }
@@ -5802,7 +5802,7 @@ fn handle_request(
         }
         ("GET", "/api/ollama/api/tags") => {
             let models = json!({"models": [
-                {"name": "qwen3-1.7b:latest", "model": "qwen3-1.7b:latest"},
+                {"name": "canto-1.7b:latest", "model": "canto-1.7b:latest"},
                 {"name": "luna:latest", "model": "luna:latest"},
                 {"name": "mushy:latest", "model": "mushy:latest"}
             ]});
@@ -6692,7 +6692,7 @@ fn main() {
 
     // Low-RAM policy: NEVER burn 2.2 GB RAM / 75% CPU pre-loading an offline LLM
     // on startup! Online turns answer immediately via Kilo; offline/local turns
-    // lazy-load the compact Vulkan-accelerated Qwen3.5-0.8B model IN-PROCESS on
+    // lazy-load the compact Vulkan-accelerated Nue-Vision-0.8B model IN-PROCESS on
     // demand with ZERO ollama.exe / llama-server.exe subprocesses.
 
     // Start the lazy-loading in-process Kokoro-82M speech server (ZERO Python

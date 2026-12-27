@@ -69,3 +69,8 @@ Nue/memory/
 *.tmp
 *.sqlite
 *.db
+# Private configs, model manifests, chat history & env files (kept local, never pushed to GitHub)
+models.json
+*.env
+*.env.template
+setup/nue.env.template

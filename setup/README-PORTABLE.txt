@@ -5,7 +5,7 @@
   WHAT TO COPY
   -------------
   Copy the WHOLE "Arch-Assistant-App" folder. Everything needed is inside it:
-  the Electron app, the Rust backend, the Kokoro voice model, the local Qwen3
+  the Electron app, the Rust backend, the Kokoro voice model, the local Canto-Fennec
   models, and the MathJax LaTeX renderer.
 
   Keep the folder structure intact - the app finds its files relative to
@@ -28,7 +28,7 @@
     * run a quick voice test
 
   Requirements on the new computer: Windows 10/11 and an internet connection
-  for the online brain. The offline brain (Qwen3 1.7B) works with no
+  for the online brain. The offline brain (Canto-Fennec 1.7B) works with no
   internet at all.
 
 
@@ -43,9 +43,9 @@
   Pick a thinking tier (Canto / Fennec / Lithos) and an optional Study Mode
   (Direct, Socratic Tutor, Diagnose Mistake, Prerequisites):
 
-      Canto  (Fast)          -> Qwen3-1.7B-Q4_K_M.gguf (1.11 GB)
-      Fennec (Reliable)      -> Qwen3-1.7B-Q4_K_M.gguf (shared weights, deeper protocol)
-      Lithos (High Thinking) -> Lithos-Math-1.5B.gguf (Qwen2.5-Math-1.5B-Instruct IQ4_XS, 896 MB)
+      Canto  (Fast)          -> Canto-Fennec-1.7B.gguf (1.11 GB)
+      Fennec (Reliable)      -> Canto-Fennec-1.7B.gguf (shared weights, deeper protocol)
+      Lithos (High Thinking) -> Lithos-Math-1.5B.gguf (Lithos-Math-1.5B IQ4_XS, 896 MB)
       Optional Online (BYOK) -> Nemotron 3.5 Super VL when online and Offline-Only mode is off
 
   In Offline-Only mode (or without internet), Arch answers 100% locally with
@@ -57,9 +57,9 @@
   The offline brains run directly from bundled GGUF weights under
   Nue\runtime\models\ with no Ollama dependency:
 
-      Primary Math, LaTeX & Coding -> Nue\runtime\models\llm\Qwen3-1.7B-Q4_K_M.gguf
-      On-demand Offline Vision     -> Nue\runtime\models\llm\Qwen3.5-0.8B-Q4_K_S.gguf
-                                    + Nue\runtime\models\llm-vision\Qwen3.5-0.8B-mmproj-F16.gguf
+      Primary Math, LaTeX & Coding -> Nue\runtime\models\llm\Canto-Fennec-1.7B.gguf
+      On-demand Offline Vision     -> Nue\runtime\models\llm\Nue-Vision-0.8B.gguf
+                                    + Nue\runtime\models\llm-vision\Nue-Vision-0.8B-mmproj.gguf
 
   Set NEXUS_FORCE_OFFLINE=1 in the environment to keep the local brain in
   charge even when the internet is up.

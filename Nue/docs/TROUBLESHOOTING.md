@@ -15,7 +15,7 @@
 
 ## Screen understanding or offline model is slow
 
-- On 8 GB CPU-only laptops, the first screen-understanding request lazily loads `Qwen3.5-0.8B` (`nue_vision.exe`) and takes a few seconds to warm up; subsequent turns are faster.
+- On 8 GB CPU-only laptops, the first screen-understanding request lazily loads `Nue-Vision-0.8B` (`nue_vision.exe`) and takes a few seconds to warm up; subsequent turns are faster.
 - The vision sidecar automatically unloads after 180 seconds of inactivity to keep RAM free for other study apps.
 
 ## Updating Nue

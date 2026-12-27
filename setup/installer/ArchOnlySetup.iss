@@ -1,6 +1,6 @@
 ; Arch Assistant Standalone Installer (Inno Setup 6)
-; Single standalone EXE strictly under 2.0 GB — installs Arch + Canto/Fennec (Qwen3-1.7B)
-; + Lithos (Qwen2.5-Math-1.5B-Instruct IQ4_XS) + pedagogical & reasoning skills + Rust backend
+; Single standalone EXE strictly under 2.0 GB — installs Arch + Canto/Fennec (Canto-Fennec-1.7B)
+; + Lithos (Lithos-Math-1.5B IQ4_XS) + pedagogical & reasoning skills + Rust backend
 ; + standalone updater.exe + silent VC++ runtime into "<dir>\Arch".
 
 #define MyAppName      "Arch"
@@ -72,9 +72,9 @@ Source: "..\..\backend\nue_system.exe";     DestDir: "{app}\backend"; Flags: ign
 Source: "..\..\backend\nue_automation.exe"; DestDir: "{app}\backend"; Flags: ignoreversion
 Source: "..\..\backend\updater.exe";        DestDir: "{app}\backend"; Flags: ignoreversion
 
-; Local llama.cpp runtime + Canto/Fennec (Qwen3-1.7B) + Lithos (Qwen2.5-Math-1.5B-Instruct IQ4_XS)
+; Local llama.cpp runtime + Canto/Fennec (Canto-Fennec-1.7B) + Lithos (Lithos-Math-1.5B IQ4_XS)
 Source: "..\..\Nue\runtime\vision\*";                            DestDir: "{app}\Nue\runtime\vision";     Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "ggml-vulkan.dll"
-Source: "..\..\Nue\runtime\models\llm\Qwen3-1.7B-Q4_K_M.gguf";   DestDir: "{app}\Nue\runtime\models\llm"; Flags: ignoreversion
+Source: "..\..\Nue\runtime\models\llm\Canto-Fennec-1.7B.gguf";   DestDir: "{app}\Nue\runtime\models\llm"; Flags: ignoreversion
 Source: "..\..\Nue\runtime\models\llm\Lithos-Math-1.5B.gguf";    DestDir: "{app}\Nue\runtime\models\llm"; Flags: ignoreversion
 
 ; Arch Electron desktop application (personal chats/logs/databases and redundant loose sources excluded; loaded from app.asar)

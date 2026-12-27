@@ -26,9 +26,9 @@ Core Rust crates: `serde`, `serde_json`, `reqwest` (`blocking`, `json`), `sha2`,
 | Component | Runtime / Format | License | Used By |
 | --- | --- | --- | --- |
 | `llama.cpp` (`ncore-server-impl.dll`, `nue_vision.exe`) | Native C++ CPU AVX2 local LLM & multimodal server | MIT | Arch & Nue |
-| `Qwen3-1.7B-Q4_K_M.gguf` (`1.11 GB`) | GGUF Q4_K_M (`unsloth/Qwen3-1.7B-GGUF`) | Apache-2.0 | Arch (Canto & Fennec) |
-| `Lithos-Math-1.5B.gguf` (`896 MB`) | GGUF IQ4_XS (`Qwen/Qwen2.5-Math-1.5B-Instruct`) | Apache-2.0 | Arch (Lithos) |
-| `Qwen3.5-0.8B-Q4_K_S.gguf` + `mmproj-F16.gguf` (`710 MB`) | GGUF Q4_K_S + F16 vision projector | Apache-2.0 | Nue (offline text & vision) |
+| `Canto-Fennec-1.7B.gguf` (`1.11 GB`) | GGUF Q4_K_M (`Canto-Fennec-1.7B.gguf (local open-weight 1.7B)`) | Apache-2.0 | Arch (Canto & Fennec) |
+| `Lithos-Math-1.5B.gguf` (`896 MB`) | GGUF IQ4_XS (`Lithos-Math-1.5B.gguf (local open-weight 1.5B math specialist)`) | Apache-2.0 | Arch (Lithos) |
+| `Nue-Vision-0.8B.gguf` + `mmproj-F16.gguf` (`710 MB`) | GGUF Q4_K_S + F16 vision projector | Apache-2.0 | Nue (offline text & vision) |
 | Parakeet TDT 0.6B v3 (`660 MB`) | INT8 ONNX (`onnx_asr` / `onnxruntime`) | CC-BY-4.0 | Nue (offline STT) |
 | Silero VAD (`1.8 MB`) | ONNX (`onnxruntime`) | MIT | Nue (voice activity detection) |
 | Kokoro-82M v1.0 (`354 MB`) | FP32 ONNX (`kokoro-onnx`, `CPUExecutionProvider`) | Apache-2.0 / MIT (eSpeak NG G2P: GPL-3.0) | Nue (offline TTS) |

@@ -13,7 +13,7 @@ Design:
   - Overlays: Teleprompter strip (hidden from screen capture) & Show-Me-Where-to-Click ring.
   - Real global Windows hotkeys (`Right Ctrl` PTT Toggle/Hold, `Right Alt` Dictate,
     `F1` Command Toggle, `F9` Panel Toggle, `Ctrl+Alt+W` Write Mode) with live rebinding.
-  - Locked AI & Speech: Pre-installed Qwen3.5-0.8B (+ Online Kilo) with NO extra model options,
+  - Locked AI & Speech: Pre-installed Nue-Vision-0.8B (+ Online Kilo) with NO extra model options,
     and locked Moonshine 123M STT + Kokoro-82M 10-voice TTS with NO engine switchers.
 """
 
@@ -1559,7 +1559,7 @@ class SettingsDialog(QDialog):
             self.db.delete_snippet(item.text().split("  →  ", 1)[0])
             self._refresh_dict_and_snippets()
 
-    # ── Tab 5: AI Mode & Privacy (Locked Qwen3.5-0.8B Local + Online Kilo) ──
+    # ── Tab 5: AI Mode & Privacy (Locked Nue-Vision-0.8B Local + Online Kilo) ──
     def _build_privacy_tab(self, s: NueSettings) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -1577,13 +1577,13 @@ class SettingsDialog(QDialog):
         cl.addWidget(h)
 
         model_info = QLabel(
-            "Pre-installed Local Model: Qwen3.5-0.8B (Text + Vision, offline)\n"
+            "Pre-installed Local Model: Nue-Vision-0.8B (Text + Vision, offline)\n"
             "Online Model: Kilo Code gateway (used automatically when Wi-Fi is connected)"
         )
         model_info.setStyleSheet("color: #B9B3AA; font-size: 11.5px; background:#141418; padding:8px; border-radius:8px;")
         cl.addWidget(model_info)
 
-        self._offline_chk = QCheckBox("Offline-Only Mode (zero internet egress — use pre-installed Qwen3.5-0.8B only)")
+        self._offline_chk = QCheckBox("Offline-Only Mode (zero internet egress — use pre-installed Nue-Vision-0.8B only)")
         self._offline_chk.setChecked(s.offline_only)
         cl.addWidget(self._offline_chk)
 
@@ -1636,7 +1636,7 @@ class SettingsDialog(QDialog):
         cl.setContentsMargins(14, 12, 14, 12)
         cl.setSpacing(10)
 
-        h = QLabel("System Check — Speech, Local Qwen3.5-0.8B, Online & Hotkeys")
+        h = QLabel("System Check — Speech, Local Nue-Vision-0.8B, Online & Hotkeys")
         h.setStyleSheet("font-size: 13.5px; font-weight: 700;")
         cl.addWidget(h)
 
@@ -1656,22 +1656,22 @@ class SettingsDialog(QDialog):
 
     def _run_system_check(self) -> None:
         self._syscheck_btn.setEnabled(False)
-        self._syscheck_lbl.setText("Checking microphone, Parakeet TDT v3, Kokoro-82M, Qwen3.5-0.8B, and Online Kilo...")
+        self._syscheck_lbl.setText("Checking microphone, Parakeet TDT v3, Kokoro-82M, Nue-Vision-0.8B, and Online Kilo...")
 
         def _worker() -> None:
             p = self.agent.bridge.paths
             mics = list_input_devices()
-            qwen_ok = self.agent.bridge.local_qwen.model_available
-            qwen_live = self.agent.bridge.local_qwen.is_healthy(timeout=0.5)
-            vis_ok = self.agent.bridge.local_qwen.vision_available
+            vision_ok = self.agent.bridge.local_vision.model_available
+            vision_live = self.agent.bridge.local_vision.is_healthy(timeout=0.5)
+            vis_ok = self.agent.bridge.local_vision.vision_available
             eng_live = self.agent.bridge.is_engine_healthy(timeout=0.5)
             parakeet_ok = (p.parakeet_dir / "encoder-model.int8.onnx").is_file()
             lines = [
                 f"[{'OK' if mics else 'WARN'}] Microphone devices detected: {len(mics)}",
                 f"[{'OK' if parakeet_ok else 'MISSING'}] Offline STT: Parakeet TDT 0.6B v3 (int8 ONNX)",
                 f"[{'OK' if p.kokoro_dir.is_dir() else 'MISSING'}] Offline TTS: Kokoro-82M (10 English voices)",
-                f"[{'OK' if qwen_ok else 'MISSING'}] Pre-installed Local LLM: Qwen3.5-0.8B ({'Running' if qwen_live else 'Ready on demand'})",
-                f"[{'OK' if vis_ok else 'WARN'}] Local Screen Vision: Qwen3.5-0.8B mmproj",
+                f"[{'OK' if vision_ok else 'MISSING'}] Pre-installed Local LLM: Nue-Vision-0.8B ({'Running' if vision_live else 'Ready on demand'})",
+                f"[{'OK' if vis_ok else 'WARN'}] Local Screen Vision: Nue-Vision-0.8B mmproj",
                 f"[{'OK' if eng_live else 'OFFLINE'}] Online Gateway: Kilo Code ({self.agent.bridge.mode_label})",
                 f"[OK] Global Hotkeys: PTT={format_hotkey_label(self.settings_store.settings.ptt_key)} | Dictate={format_hotkey_label(self.settings_store.settings.dictation_key)} | Write={format_hotkey_label(self.settings_store.settings.write_key)}",
             ]
@@ -1978,7 +1978,7 @@ class NueWindow(QWidget):
         self._mcp_toast_timer.timeout.connect(self._poll_mcp_toast)
         self._mcp_toast_timer.start()
 
-        # Start global hotkeys, reminders, SMTC observer, Parakeet STT, Kokoro-82M TTS, and Qwen3.5-0.8B/Kilo warmup
+        # Start global hotkeys, reminders, SMTC observer, Parakeet STT, Kokoro-82M TTS, and Nue-Vision-0.8B/Kilo warmup
         self.hotkey_mgr.start()
         self.agent.start_background_services()
         self.media_observer.start()
@@ -2975,7 +2975,7 @@ class NueWindow(QWidget):
             spec = get_voice_spec(s.kokoro_voice)
             self.status_lbl.setText(
                 f"Voice: {spec.label} · PTT: {format_hotkey_label(s.ptt_key)} · "
-                + ("Offline · Qwen3.5-0.8B" if s.offline_only else "Online + Qwen3.5-0.8B")
+                + ("Offline · Nue-Vision-0.8B" if s.offline_only else "Online + Nue-Vision-0.8B")
             )
 
     def _clear_all_history(self) -> None:

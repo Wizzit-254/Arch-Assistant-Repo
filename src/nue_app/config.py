@@ -78,8 +78,8 @@ class RuntimePaths:
     backend_dir: Path
     nue_engine_exe: Path
     nue_automation_exe: Path
-    qwen_model_path: Path
-    qwen_mmproj_path: Path
+    vision_model_path: Path
+    vision_mmproj_path: Path
     nue_vision_exe: Path
 
 
@@ -170,8 +170,8 @@ def resolve_runtime_paths() -> RuntimePaths:
         backend_dir=backend_dir,
         nue_engine_exe=backend_dir / f"nue_engine{exe_suffix}",
         nue_automation_exe=backend_dir / f"nue_automation{exe_suffix}",
-        qwen_model_path=models_dir / "llm" / "Qwen3.5-0.8B-Q4_K_S.gguf",
-        qwen_mmproj_path=models_dir / "llm-vision" / "Qwen3.5-0.8B-mmproj-F16.gguf",
+        vision_model_path=models_dir / "llm" / "Nue-Vision-0.8B.gguf",
+        vision_mmproj_path=models_dir / "llm-vision" / "Nue-Vision-0.8B-mmproj.gguf",
         nue_vision_exe=vision_dir / f"nue_vision{exe_suffix}",
     )
 

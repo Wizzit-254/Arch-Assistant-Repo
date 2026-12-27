@@ -6992,7 +6992,7 @@ async function loadProfile(populateForm){
         const backendInternal = cfg.model || null;
         let displayName = backendDisplay;
         if(!displayName && backendInternal){
-          const rev = { 'luna-5.3': 'Canto', 'mushy-4.6': 'Fennec', 'fable-5.1': 'Lithos', 'qwen3-1.7b': 'Lithos', 'wun-3.8': 'Lithos' };
+          const rev = { 'luna-5.3': 'Canto', 'mushy-4.6': 'Fennec', 'fable-5.1': 'Lithos', 'canto-1.7b': 'Lithos', 'wun-3.8': 'Lithos' };
           displayName = rev[backendInternal] || backendInternal;
         }
         if(displayName && models.some(x => x.name === displayName)){

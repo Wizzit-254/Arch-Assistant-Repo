@@ -67,7 +67,7 @@ if ($hasArch) {
         @{ p = "Arch\Arch.exe";                                 what = "Arch application" },
         @{ p = "Arch\resources\app.asar";                       what = "Arch UI bundle" },
         @{ p = "Arch\mathjax\tex-mml-chtml.js";                 what = "LaTeX renderer" },
-        @{ p = "Nue\runtime\models\llm\Qwen3-1.7B-Q4_K_M.gguf"; what = "Canto & Fennec offline model (Qwen3 1.7B)" },
+        @{ p = "Nue\runtime\models\llm\Canto-Fennec-1.7B.gguf"; what = "Canto & Fennec offline model (Canto-Fennec 1.7B)" },
         @{ p = "Nue\runtime\models\llm\Lithos-Math-1.5B.gguf";  what = "Lithos offline math & coding model (1.5B)" }
     )
 }
@@ -76,8 +76,8 @@ if ($hasNue) {
         @{ p = "Nue\Nue.exe";                                              what = "Nue application" },
         @{ p = "backend\nue_helper.exe";                                   what = "Nue native stop-hotkey helper" },
         @{ p = "Nue\runtime\models\silero_vad.onnx";                       what = "Silero VAD model" },
-        @{ p = "Nue\runtime\models\llm\Qwen3.5-0.8B-Q4_K_S.gguf";          what = "Nue offline vision/agent model" },
-        @{ p = "Nue\runtime\models\llm-vision\Qwen3.5-0.8B-mmproj-F16.gguf"; what = "Nue vision projector" },
+        @{ p = "Nue\runtime\models\llm\Nue-Vision-0.8B.gguf";          what = "Nue offline vision/agent model" },
+        @{ p = "Nue\runtime\models\llm-vision\Nue-Vision-0.8B-mmproj.gguf"; what = "Nue vision projector" },
         @{ p = "Nue\runtime\speech\kokoro\kokoro-v1.0.onnx";               what = "Kokoro-82M FP32 offline TTS" }
     )
 }
@@ -152,10 +152,10 @@ if (-not $VerifyOnly -and -not $SkipKey) {
 
 # ── 3b. verify the bundled offline GGUF models ────────────────────────────
 if (-not $VerifyOnly -and -not $Quick) {
-    Step "Verifying bundled offline models (Qwen3 1.7B + Qwen3.5 0.8B Vision)"
-    $qwenMath = Join-Path $root "Nue\runtime\models\llm\Qwen3-1.7B-Q4_K_M.gguf"
-    if (Test-Path $qwenMath) { Good "offline Math, LaTeX & Coding model present: Qwen3-1.7B-Q4_K_M.gguf" }
-    else { Bad "offline Math & Coding model missing: $qwenMath" }
+    Step "Verifying bundled offline models (Canto-Fennec 1.7B + Nue-Vision 0.8B Vision)"
+    $cantoModel = Join-Path $root "Nue\runtime\models\llm\Canto-Fennec-1.7B.gguf"
+    if (Test-Path $cantoModel) { Good "offline Math, LaTeX & Coding model present: Canto-Fennec-1.7B.gguf" }
+    else { Bad "offline Math & Coding model missing: $cantoModel" }
 }
 
 # ── 4. desktop shortcuts ─────────────────────────────────────────────────
@@ -219,9 +219,9 @@ if (-not $Quick) {
 Step "Self test"
 
 # Verify bundled local GGUF exists for the offline engine.
-$localGguf = Join-Path $root "Nue\runtime\models\llm\Qwen3-1.7B-Q4_K_M.gguf"
+$localGguf = Join-Path $root "Nue\runtime\models\llm\Canto-Fennec-1.7B.gguf"
 if (Test-Path $localGguf) {
-    Good "offline GGUF weights ready (Qwen3-1.7B-Q4_K_M.gguf)"
+    Good "offline GGUF weights ready (Canto-Fennec-1.7B.gguf)"
 } else {
     Warn "offline GGUF weights missing ($localGguf)"
 }
