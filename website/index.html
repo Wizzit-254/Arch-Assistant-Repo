@@ -19,7 +19,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link
-      href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Inter:wght@400;500;600&family=Noto+Naskh+Arabic:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     >
     <script>document.documentElement.classList.add("js")</script>
@@ -1093,7 +1093,7 @@
       .btn-small:hover,.btn-install:hover{background-position-y:-22px,-24px}
       @keyframes wave{from{background-position-x:0,60px}to{background-position-x:120px,-60px}}
       @media (prefers-reduced-motion:reduce){.btn-small,.btn-install{animation:none}}
-      [dir=rtl]{--sans:"Segoe UI",Tahoma,Arial,sans-serif;--serif:"Segoe UI",Tahoma,Arial,sans-serif}
+      [dir=rtl]{--serif:"Fraunces","Noto Naskh Arabic",Georgia,serif;--sans:"Inter","Noto Naskh Arabic",-apple-system,Arial,sans-serif;--black:"Archivo Black","Noto Naskh Arabic","Inter",Arial,sans-serif}
       [dir=rtl] :is(h1,h2,h3,p,a,button,span){letter-spacing:0}
       [dir=rtl] .card,[dir=rtl] .faq-q{text-align:right}
       [dir=rtl] .faq-q:hover{padding-left:4px;padding-right:12px}
@@ -1108,13 +1108,14 @@
       .head-actions .lb{height:38px}
       @media (max-width:520px){.header-inner{column-gap:8px}.head-actions{gap:6px}.head-actions .btn-small{min-width:0}}
 
-      /* live download counter next to Get Nue */
-      .dl-counter{display:inline-flex;align-items:center;gap:7px;height:38px;padding:0 13px;border-radius:999px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;transition:border-color .25s,transform .25s var(--ease)}
-      .dl-counter .dl-dot{width:7px;height:7px;border-radius:50%;background:#6ee7a8;box-shadow:0 0 8px rgba(110,231,168,.65);flex:none}
-      .dl-counter .dl-lbl{color:var(--muted);font-weight:500;font-size:12px}
-      .dl-counter.bump{border-color:rgba(110,231,168,.55);transform:scale(1.05)}
+      /* subtle download counter blended natively into header UI */
+      .dl-counter{display:inline-flex;align-items:center;gap:5px;height:38px;padding:0 6px;color:var(--muted);font-size:13px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;transition:color .25s,transform .25s var(--ease)}
+      .dl-counter svg{width:13px;height:13px;color:var(--faint);flex:none}
+      .dl-counter #dlCount{color:var(--ink);font-weight:500;letter-spacing:-.01em}
+      .dl-counter .dl-lbl{color:var(--faint);font-weight:400;font-size:12.5px}
+      .dl-counter.bump #dlCount{color:var(--accent)}
       @media (max-width:780px){.dl-counter .dl-lbl{display:none}}
-      @media (max-width:560px){.dl-counter{padding:0 9px;font-size:12px;height:34px}}
+      @media (max-width:560px){.dl-counter{padding:0 4px;font-size:12px}}
     </style>
       <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://arch-ai.co.ke https://fonts.googleapis.com https://fonts.gstatic.com data: blob:; script-src 'self' 'unsafe-inline' https://arch-ai.co.ke https://fonts.googleapis.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://fonts.gstatic.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.googleapis.com https://fonts.gstatic.com; connect-src 'self' https://arch-ai.co.ke wss://arch-ai.co.ke; media-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;">
     <meta http-equiv="X-Content-Type-Options" content="nosniff">
@@ -1189,7 +1190,7 @@
         <div class="head-actions">
         <a class="btn-small" href="#download" data-t="nav.get">Get Arch</a>
         <a class="btn-small get-nue" href="#download-nue" data-t="nue.get">Get Nue</a>
-        <span class="dl-counter" id="dlCounter" title="Live Arch &amp; Nue downloads" aria-live="polite"><i class="dl-dot" aria-hidden="true"></i><span id="dlCount">14,077</span><span class="dl-lbl">downloads</span></span>
+        <span class="dl-counter" id="dlCounter" title="Arch &amp; Nue downloads" aria-live="polite"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4"/><path d="M5 19h14"/></svg><span id="dlCount">14,077</span><span class="dl-lbl" id="dlLbl">downloads</span></span>
         <div class="lang" id="lang">
           <button
             class="lb"
@@ -2603,8 +2604,15 @@
     <script>
       (function () {
         var countEl = document.getElementById("dlCount");
+        var lblEl = document.getElementById("dlLbl");
         var pillEl = document.getElementById("dlCounter");
         if (!countEl) return;
+        var DL_LABELS = {en:"downloads",es:"descargas",fr:"téléchargements",de:"Downloads",pt:"downloads",sw:"vipakuliwa",it:"download",zh:"次下载",ar:"تنزيل",fil:"downloads",ja:"ダウンロード"};
+        function syncLbl() {
+          if (lblEl) lblEl.textContent = DL_LABELS[document.documentElement.lang] || "downloads";
+        }
+        syncLbl();
+        new MutationObserver(syncLbl).observe(document.documentElement, { attributeFilter: ["lang"] });
         var BASE = 14077;
         var ANCHOR_MS = Date.UTC(2026, 11, 27, 17, 38, 0);
         var TWO_HOURS = 2 * 60 * 60 * 1000;
