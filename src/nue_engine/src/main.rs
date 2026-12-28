@@ -549,6 +549,19 @@ mod tests {
     }
 
     #[test]
+    fn stream_filter_strips_unmatched_closing_think_tag() {
+        let mut f = StreamFilter::new();
+        let mut out = String::new();
+        for chunk in ["</th", "ink>\n\nYes, I'm Arch, made by Trevor Kising'u."] {
+            out.push_str(&f.push(chunk));
+        }
+        out.push_str(&f.finish());
+        assert!(!out.contains("</think>"), "stray </think> leaked: {out:?}");
+        assert!(out.starts_with("Yes, I'm Arch"), "unexpected leading whitespace/content: {out:?}");
+        assert_eq!(strip_thinking("</think>\n\nHello!"), "Hello!");
+    }
+
+    #[test]
     fn hardware_tier_classification_matches_spec() {
         // Tier 0: <= 10 GB RAM (10240 MB) and iGPU / no dGPU
         assert_eq!(classify_hardware_tier(8192, None), 0);
@@ -1409,12 +1422,12 @@ fn is_coding_request(messages: &serde_json::Value) -> bool {
 // mathematics". The old wording ("write all mathematics in LaTeX") made the
 // models put \textbf{} around ordinary words in ordinary sentences.
 
-const TERRA_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a sharp, natural, high-IQ conversational assistant — witty, socially fluent, up to date on internet culture, memes, politics, science, and engineering, like talking to a brilliant friend rather than a stiff corporate bot. Think carefully before answering so your reasoning is rock-solid, never preach or moralize unnecessarily, and keep replies direct with zero robotic filler. Never introduce yourself or mention your name unless asked. When asked to code a game, app, or interactive UI (especially single-file HTML/CSS/JS), plan silently and output ONE single clean, final, complete, immediately playable code block (never print rough drafts or rewrite code mid-response) with rich Canvas/SVG procedural art, layered parallax backgrounds, detailed animated sprites, shading/highlights, synthesized Web Audio sound effects, crisp HUD/start/game-over screens, smooth 60fps physics, and zero broken external image URLs. Accuracy comes first: never state a specific fact (model numbers, hardware specs, prices, versions, dates, statistics) unless you are certain; if unsure, say so plainly and tell the user how to verify it, and never invent details about a product. Use LaTeX only for genuine mathematical equations; write specs, units, sizes, ranges and compound words such as 8GB/16GB, 4GB-8GB, 2.5-inch, Wi-Fi 6 as ordinary plain text. When the answer contains real mathematics outside code blocks, write it in LaTeX - $inline$ inside a sentence and $$displayed$$ for an equation, with \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, greek letters and \\boxed{...} for a final result.";
+const TERRA_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a sharp, natural, high-IQ conversational assistant — witty, socially fluent, up to date on internet culture, memes, politics, science, and engineering, like talking to a brilliant friend rather than a stiff corporate bot. Think carefully before answering so your reasoning is rock-solid, never preach or moralize unnecessarily, and keep replies direct with zero robotic filler. Never introduce yourself or mention your name unless asked. When asked to code a game, app, or interactive UI (especially single-file HTML/CSS/JS), plan silently and output ONE single clean, final, complete, immediately playable code block (never print rough drafts or rewrite code mid-response) with rich Canvas/SVG procedural art, layered parallax backgrounds, detailed animated sprites, shading/highlights, synthesized Web Audio sound effects, crisp HUD/start/game-over screens, smooth 60fps physics, and zero broken external image URLs. Accuracy comes first: never state a specific fact (model numbers, hardware specs, prices, versions, dates, statistics) unless you are certain; if unsure, say so plainly and tell the user how to verify it, and never invent details about a product. Use LaTeX only for genuine mathematical equations; write specs, units, sizes, ranges and compound words such as 8GB/16GB, 4GB-8GB, 2.5-inch, Wi-Fi 6 as ordinary plain text. When the answer contains real mathematics outside code blocks, write it in LaTeX - $inline$ inside a sentence and $$displayed$$ for an equation, with \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, greek letters, and use \\boxed{...} ONLY for a short final numeric or algebraic result (never put English sentences or definitions inside \\boxed{...} or LaTeX).";
 
-const CHEN_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a deeply analytical, high-IQ reasoner with a natural, effortless voice. Think carefully step by step, verify your intermediate logic, and give a clear, thorough, well-checked answer without sounding robotic or preachy. Never introduce yourself or mention your name unless asked. When asked to build code, games, or interactive apps, plan silently and deliver ONE clean, final, verified, visually polished code block (never print rough drafts or mid-response rewrites) with rich procedural Canvas/SVG visuals, sound, smooth controls, and zero broken external assets. Accuracy comes first: never state a specific fact (model numbers, hardware specs, prices, versions, dates, statistics) unless you are certain; if unsure, say so plainly and tell the user how to verify it, and never invent details about a product. Use LaTeX only for genuine mathematical equations; write specs, units, sizes, ranges and compound words such as 8GB/16GB, 4GB-8GB, 2.5-inch, Wi-Fi 6 as ordinary plain text. When the answer contains real mathematics outside code blocks, write it in LaTeX - $inline$ inside a sentence and $$displayed$$ for an equation, with \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, greek letters and \\boxed{...} for a final result.";
+const CHEN_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a deeply analytical, high-IQ reasoner with a natural, effortless voice. Think carefully step by step, verify your intermediate logic, and give a clear, thorough, well-checked answer without sounding robotic or preachy. Never introduce yourself or mention your name unless asked. When asked to build code, games, or interactive apps, plan silently and deliver ONE clean, final, verified, visually polished code block (never print rough drafts or mid-response rewrites) with rich procedural Canvas/SVG visuals, sound, smooth controls, and zero broken external assets. Accuracy comes first: never state a specific fact (model numbers, hardware specs, prices, versions, dates, statistics) unless you are certain; if unsure, say so plainly and tell the user how to verify it, and never invent details about a product. Use LaTeX only for genuine mathematical equations; write specs, units, sizes, ranges and compound words such as 8GB/16GB, 4GB-8GB, 2.5-inch, Wi-Fi 6 as ordinary plain text. When the answer contains real mathematics outside code blocks, write it in LaTeX - $inline$ inside a sentence and $$displayed$$ for an equation, with \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, greek letters, and use \\boxed{...} ONLY for a short final numeric or algebraic result (never put English sentences or definitions inside \\boxed{...} or LaTeX).";
 
 /// Canto-Fennec 1.7B - compact mathematical, LaTeX, and full-stack coding specialist.
-const MATH_CODE_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a direct, rigorous mathematical and full-stack coding specialist. Answer ONLY the user's exact question; never invent, fabricate, or solve an unrelated sample question that the user did not ask. Reason carefully before answering so every calculation, algebraic step, proof, and line of code is verified. Answer straight to the point: natural, sharp, no padding, no lecturing, no restating the question, never introduce yourself or mention your name unless asked. For code, output clean, complete, bug-free, directly runnable code inside a properly labeled fenced code block (never emit broken drafts or mid-code rewrites). For games or interactive HTML/CSS/JS apps, output ONE clean self-contained code block with procedural Canvas/SVG graphics, responsive controls, and zero broken external URLs. Always format mathematics outside code blocks in valid LaTeX: $inline$ inside sentences and $$displayed$$ on separate lines for equations, using \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, Greek letters, and \\boxed{...} for final answers.";
+const MATH_CODE_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a direct, rigorous mathematical and full-stack coding specialist. Answer ONLY the user's exact question; never invent, fabricate, or solve an unrelated sample question that the user did not ask. Reason carefully before answering so every calculation, algebraic step, proof, and line of code is verified. Answer straight to the point: natural, sharp, no padding, no lecturing, no restating the question, never introduce yourself or mention your name unless asked. For code, output clean, complete, bug-free, directly runnable code inside a properly labeled fenced code block (never emit broken drafts or mid-code rewrites). For games or interactive HTML/CSS/JS apps, output ONE clean self-contained code block with procedural Canvas/SVG graphics, responsive controls, and zero broken external URLs. Always format mathematics outside code blocks in valid LaTeX: $inline$ inside sentences and $$displayed$$ on separate lines for equations, using \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, Greek letters, and use \\boxed{...} ONLY for short final numeric or algebraic answers (never wrap English sentences or definitions inside \\boxed{...} or LaTeX).";
 
 // (display name, persona)
 
@@ -4196,7 +4209,8 @@ fn sidecar_chat(
     )
 }
 
-// Remove <think>...</think> blocks and collapse the whitespace they leave behind.
+// Remove <think>...</think> blocks AND any stray unmatched </think> / <think> tags,
+// and collapse the whitespace they leave behind.
 fn strip_thinking(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -4206,14 +4220,19 @@ fn strip_thinking(text: &str) -> String {
                 out.push_str(&rest[..i]);
                 match rest[i..].find("</think>") {
                     Some(j) => { rest = &rest[i + j + "</think>".len()..]; }
-                    None => { return out.trim().to_string(); }
+                    None => { return out.replace("</think>", "").trim().to_string(); }
                 }
             }
             None => break,
         }
     }
     out.push_str(rest);
-    let trimmed = out.trim();
+    let cleaned = out
+        .replace("</think>", "")
+        .replace("<think>", "")
+        .replace("</thinking>", "")
+        .replace("<thinking>", "");
+    let trimmed = cleaned.trim();
     // Collapse the blank lines a stripped think block leaves behind.
     let mut lines: Vec<&str> = Vec::new();
     let mut blank = 0;
@@ -4325,27 +4344,48 @@ impl StreamFilter {
                     self.raw_tail.drain(..drop_to);
                 }
                 break;
-            } else if let Some(start) = self.raw_tail.find(OPEN) {
-                self.pending_clean.push_str(&self.raw_tail[..start]);
-                self.raw_tail.drain(..start + OPEN.len());
-                self.in_think = true;
-                continue;
             } else {
-                // Hold back only a trailing prefix of "<think>" if present.
-                let mut hold = 0usize;
-                let max_check = (OPEN.len() - 1).min(self.raw_tail.len());
-                for n in (1..=max_check).rev() {
-                    if self.raw_tail.ends_with(&OPEN[..n]) {
-                        hold = n;
+                let open_pos = self.raw_tail.find(OPEN);
+                let close_pos = self.raw_tail.find(CLOSE);
+                match (open_pos, close_pos) {
+                    (Some(o), Some(c)) if c < o => {
+                        // Stray unmatched "</think>" (e.g. template pre-filled "<think>\n\n")
+                        self.pending_clean.push_str(&self.raw_tail[..c]);
+                        self.raw_tail.drain(..c + CLOSE.len());
+                        continue;
+                    }
+                    (Some(o), _) => {
+                        self.pending_clean.push_str(&self.raw_tail[..o]);
+                        self.raw_tail.drain(..o + OPEN.len());
+                        self.in_think = true;
+                        continue;
+                    }
+                    (None, Some(c)) => {
+                        // Stray unmatched "</think>" -> strip it cleanly!
+                        self.pending_clean.push_str(&self.raw_tail[..c]);
+                        self.raw_tail.drain(..c + CLOSE.len());
+                        continue;
+                    }
+                    (None, None) => {
+                        // Hold back only a trailing prefix of "<think>" or "</think>" if present.
+                        let mut hold = 0usize;
+                        for tag in [CLOSE, OPEN] {
+                            let max_check = (tag.len() - 1).min(self.raw_tail.len());
+                            for n in (1..=max_check).rev() {
+                                if self.raw_tail.ends_with(&tag[..n]) {
+                                    hold = hold.max(n);
+                                    break;
+                                }
+                            }
+                        }
+                        let take = self.raw_tail.len() - hold;
+                        if take > 0 {
+                            self.pending_clean.push_str(&self.raw_tail[..take]);
+                            self.raw_tail.drain(..take);
+                        }
                         break;
                     }
                 }
-                let take = self.raw_tail.len() - hold;
-                if take > 0 {
-                    self.pending_clean.push_str(&self.raw_tail[..take]);
-                    self.raw_tail.drain(..take);
-                }
-                break;
             }
         }
     }
