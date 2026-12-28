@@ -2617,9 +2617,11 @@ html[data-theme="light"] .model-option:hover{ background: rgba(35,33,28,0.06) !i
   gap: 22px !important;
   padding: 0 24px !important;
 }
-.msg-row{ animation: msgFade .18s var(--ease) both !important; }
+.msg-row{ animation: msgFade .18s var(--ease) both !important; max-width: 100% !important; min-width: 0 !important; }
 @keyframes msgFade{ from{ opacity: 0; transform: translateY(4px); } to{ opacity: 1; transform: none; } }
-.msg-bubble-wrap{ max-width: 100% !important; }
+.msg-content{ max-width: 100% !important; min-width: 0 !important; width: 100% !important; }
+.msg-bubble-wrap{ max-width: 100% !important; min-width: 0 !important; }
+.msg-row.assistant .msg-bubble-wrap{ width: 100% !important; flex: 1 1 auto !important; }
 .msg-row.user .msg-bubble-wrap{ max-width: 82% !important; }
 .msg-name{
   font-size: 11.5px !important;
@@ -2633,6 +2635,10 @@ html[data-theme="light"] .model-option:hover{ background: rgba(35,33,28,0.06) !i
   font-size: 15.5px !important;
   line-height: 1.68 !important;
   border-radius: 14px !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  overflow-wrap: break-word !important;
+  word-wrap: break-word !important;
 }
 .msg-row.user .msg-bubble{
   background: var(--panel-2) !important;
@@ -2645,6 +2651,16 @@ html[data-theme="light"] .model-option:hover{ background: rgba(35,33,28,0.06) !i
   border: none !important;
   padding: 2px 0 !important;
   border-radius: 0 !important;
+  width: 100% !important;
+}
+.msg-text-body{ max-width: 100% !important; min-width: 0 !important; overflow-wrap: break-word !important; }
+.msg-bubble mjx-container{ max-width: 100% !important; }
+.msg-bubble mjx-container[display="true"]{
+  display: block !important;
+  max-width: 100% !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  padding: 4px 0 !important;
 }
 .msg-link{ color: var(--text) !important; text-decoration-color: var(--text-dim); text-underline-offset: 3px; }
 .msg-link:hover{ background: var(--panel-2) !important; }.copy-msg-btn{
@@ -4006,7 +4022,18 @@ async function askAgentSse(payload, handlers, signal){
   }
 
 function stripThinking(s){
-  return String(s || '').replace(/<\s*\/?\s*thinking\s*>/gi, '');
+  let t = String(s || '')
+    .replace(/<\s*think(?:ing)?\s*>[\s\S]*?<\s*\/\s*think(?:ing)?\s*>/gi, '')
+    .replace(/<\s*\/?\s*think(?:ing)?\s*>/gi, '');
+  // Unwrap long plain-English sentences erroneously placed inside \boxed{\text{...}} so they wrap normally
+  t = t.replace(/(?:\$\$|\\\[|\$)?\s*\\boxed\{\s*(?:\\text\{([^{}]+)\}|([A-Za-z][A-Za-z0-9 ,.;:'"()\-]{28,}))\s*\}\s*(?:\$\$|\\\]|\$)?/g, (m, g1, g2) => {
+    const inner = (g1 || g2 || '').trim();
+    const words = inner.split(/\s+/).filter(Boolean);
+    const hasMath = /[=^\\]|\/[0-9a-zA-Z]/.test(inner);
+    if(words.length >= 4 && !hasMath) return inner;
+    return m;
+  });
+  return t.replace(/^\s+/, '');
 }
 
 /* =========================================================
