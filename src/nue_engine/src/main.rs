@@ -539,6 +539,16 @@ mod tests {
     }
 
     #[test]
+    fn lithos_math_specialist_skips_greetings_and_general_prose() {
+        assert!(!should_use_math_specialist(&[json!({"role": "user", "content": "hello?"})]));
+        assert!(!should_use_math_specialist(&[json!({"role": "user", "content": "can u repeat that?"})]));
+        assert!(!should_use_math_specialist(&[json!({"role": "user", "content": "explain the causes of World War I"})]));
+        assert!(should_use_math_specialist(&[json!({"role": "user", "content": "Solve 2x + 5 = 17"})]));
+        assert!(should_use_math_specialist(&[json!({"role": "user", "content": "Why is (x + 3)^2 not equal to x^2 + 9?"})]));
+        assert!(should_use_math_specialist(&[json!({"role": "user", "content": "What is 15 * 24?"})]));
+    }
+
+    #[test]
     fn hardware_tier_classification_matches_spec() {
         // Tier 0: <= 10 GB RAM (10240 MB) and iGPU / no dGPU
         assert_eq!(classify_hardware_tier(8192, None), 0);
@@ -1404,7 +1414,7 @@ const TERRA_PERSONA: &str = "Arithmetic rule: do every calculation step by step 
 const CHEN_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a deeply analytical, high-IQ reasoner with a natural, effortless voice. Think carefully step by step, verify your intermediate logic, and give a clear, thorough, well-checked answer without sounding robotic or preachy. Never introduce yourself or mention your name unless asked. When asked to build code, games, or interactive apps, plan silently and deliver ONE clean, final, verified, visually polished code block (never print rough drafts or mid-response rewrites) with rich procedural Canvas/SVG visuals, sound, smooth controls, and zero broken external assets. Accuracy comes first: never state a specific fact (model numbers, hardware specs, prices, versions, dates, statistics) unless you are certain; if unsure, say so plainly and tell the user how to verify it, and never invent details about a product. Use LaTeX only for genuine mathematical equations; write specs, units, sizes, ranges and compound words such as 8GB/16GB, 4GB-8GB, 2.5-inch, Wi-Fi 6 as ordinary plain text. When the answer contains real mathematics outside code blocks, write it in LaTeX - $inline$ inside a sentence and $$displayed$$ for an equation, with \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, greek letters and \\boxed{...} for a final result.";
 
 /// Canto-Fennec 1.7B - compact mathematical, LaTeX, and full-stack coding specialist.
-const MATH_CODE_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a direct, rigorous mathematical and full-stack coding specialist. Reason carefully before answering so every calculation, algebraic step, proof, and line of code is verified. Answer straight to the point: natural, sharp, no padding, no lecturing, no restating the question, never introduce yourself or mention your name unless asked. For code, output clean, complete, bug-free, directly runnable code inside a properly labeled fenced code block (never emit broken drafts or mid-code rewrites). For games or interactive HTML/CSS/JS apps, output ONE clean self-contained code block with procedural Canvas/SVG graphics, responsive controls, and zero broken external URLs. Always format mathematics outside code blocks in valid LaTeX: $inline$ inside sentences and $$displayed$$ on separate lines for equations, using \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, Greek letters, and \\boxed{...} for final answers.";
+const MATH_CODE_PERSONA: &str = "Arithmetic rule: do every calculation step by step and re-check it before stating the result; never guess a number. Write powers as x^2 or 10^6 and keep units as plain text next to the number. You are a direct, rigorous mathematical and full-stack coding specialist. Answer ONLY the user's exact question; never invent, fabricate, or solve an unrelated sample question that the user did not ask. Reason carefully before answering so every calculation, algebraic step, proof, and line of code is verified. Answer straight to the point: natural, sharp, no padding, no lecturing, no restating the question, never introduce yourself or mention your name unless asked. For code, output clean, complete, bug-free, directly runnable code inside a properly labeled fenced code block (never emit broken drafts or mid-code rewrites). For games or interactive HTML/CSS/JS apps, output ONE clean self-contained code block with procedural Canvas/SVG graphics, responsive controls, and zero broken external URLs. Always format mathematics outside code blocks in valid LaTeX: $inline$ inside sentences and $$displayed$$ on separate lines for equations, using \\frac, \\sqrt, \\sum, \\int, \\lim, \\partial, Greek letters, and \\boxed{...} for final answers.";
 
 // (display name, persona)
 
@@ -4038,6 +4048,53 @@ fn ollama_chat_json_mode(
     ollama_chat_json_mode_opts(name, messages, temp, json_mode, timeout_secs, false)
 }
 
+/// Decide whether an offline Lithos request should be handled by the dedicated
+/// pure-math GGUF sidecar (`Lithos-Math-1.5B.gguf`) vs. our general-purpose local
+/// 1.7B model (`Canto-Fennec-1.7B.gguf`). Pure math-tuned models fabricate sample
+/// exercises on greetings ("hello?") or general prose; routing non-math turns to
+/// the general model eliminates fabricated problems while keeping full math power.
+fn should_use_math_specialist(messages: &[serde_json::Value]) -> bool {
+    let text = extract_user_text(&serde_json::Value::Array(messages.to_vec()));
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    if lower.contains("\\frac")
+        || lower.contains("\\sqrt")
+        || lower.contains("\\int")
+        || lower.contains("\\sum")
+        || lower.contains('=')
+        || lower.contains('^')
+        || lower.contains('²')
+        || lower.contains('³')
+        || lower.contains('√')
+        || lower.contains('π')
+    {
+        return true;
+    }
+    let has_digit = lower.chars().any(|c| c.is_ascii_digit());
+    let has_math_op = lower.chars().any(|c| matches!(c, '+' | '*' | '/' | '%' | '<' | '>'))
+        || lower.contains(" - ");
+    if has_digit && has_math_op {
+        return true;
+    }
+    const MATH_TERMS: &[&str] = &[
+        "solve", "calculate", "compute", "evaluate", "simplify", "factor", "expand",
+        "equation", "inequality", "polynomial", "quadratic", "binomial", "logarithm",
+        "derivative", "differentiate", "integral", "integrate", "calculus", "algebra",
+        "geometry", "trigonometry", "matrix", "matrices", "determinant", "eigenvalue",
+        "vector", "theorem", "proof", "prove", "probability", "permutation", "combination",
+        "factorial", "prime", "modulo", "fraction", "percent", "percentage", "ratio",
+        "proportion", "volume", "area", "perimeter", "circumference", "hypotenuse",
+        "pythagorean", "slope", "intercept", "parabola", "asymptote", "limit",
+        "series", "sequence", "sigma", "sin(", "cos(", "tan(", "log(", "ln(",
+        "f(x)", "g(x)", "dy/dx", "m/s", "velocity", "acceleration", "kinetic energy",
+        "momentum", "ohm", "voltage", "molarity", "stoichiometry", "half-life",
+    ];
+    MATH_TERMS.iter().any(|kw| lower.contains(kw))
+}
+
 pub(crate) fn ollama_chat_json_mode_opts(
     name: &str,
     messages: &serde_json::Value,
@@ -4050,7 +4107,7 @@ pub(crate) fn ollama_chat_json_mode_opts(
     let raw_msgs = messages.as_array().map(|v| v.as_slice()).unwrap_or(&[]);
     let trimmed = trim_messages_to_budget(raw_msgs, num_ctx);
     let (temp, base_predict) = sampling_for_model(name, temp);
-    let is_fable = model_family_key(name) == "fable";
+    let is_fable = model_family_key(name) == "fable" && should_use_math_specialist(&trimmed);
     let predict = if is_fable {
         base_predict
     } else if deep_think {
@@ -4532,7 +4589,7 @@ fn ollama_chat_stream_named_opts(
     let raw_msgs = messages.as_array().map(|v| v.as_slice()).unwrap_or(&[]);
     let trimmed = trim_messages_to_budget(raw_msgs, num_ctx);
     let (temp, base_predict) = sampling_for_model(name, temp);
-    let is_fable = model_family_key(name) == "fable";
+    let is_fable = model_family_key(name) == "fable" && should_use_math_specialist(&trimmed);
     let predict = if is_fable {
         base_predict
     } else if deep_think {
@@ -4777,12 +4834,7 @@ fn chat_sse(
     }
 
     if !answered {
-        if offline_only && wants_search {
-            let _ = sse_chunk(
-                stream,
-                "Note: Offline mode is active (zero-egress gate): web search was blocked; answering locally.\n\n",
-            );
-        }
+        // Offline-Only mode silently skips web search via the zero-egress gate and answers locally.
         // If offline and the user attached an image, try the local Nue-Vision vision sidecar first.
         if openai_compat::messages_have_image_url(&messages) {
             if let Some(vision_text) = sidecar_chat(&messages, &model, temperature, &live) {
@@ -5995,13 +6047,7 @@ fn handle_request(
                             }
                         }
                     }
-                    let mut prefix = String::new();
-                    if offline_only && wants_search {
-                        prefix.push_str("Note: Offline mode is active (zero-egress gate): web search was blocked; answering locally.\n\n");
-                    }
-                    if !prefix.is_empty() {
-                        text = format!("{prefix}{text}");
-                    }
+                    // Offline-Only mode silently enforces zero-egress and answers locally without spamming banners.
                 }
             }
 

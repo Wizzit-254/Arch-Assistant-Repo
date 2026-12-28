@@ -1152,7 +1152,7 @@
   }
   /* While an answer streams, show only orb + timer: no name label and no
      empty bubble frame until words exist. */
-  .msg-row.streaming .msg-name{ display: none; }
+  .msg-row.assistant:not(.streaming) .msg-name{ display: none; }
   .msg-row.streaming .msg-bubble:empty{ display: none; }
   .msg-orb.composing-down{
     transform: translateY(14px) scale(0.92);
@@ -4784,7 +4784,7 @@ async function askChat(chat, opts){
     if(last && last._streaming) delete last._streaming;
     if(last && last.text.trim() === '') last.text = replySimulated(chat);
     else if(last) last.text = stripThinking(last.text);
-    if(orbEl){ stopOrb(orbEl); orbEl.classList.remove('composing-down'); }
+    if(orbEl){ stopOrb(orbEl); orbEl.remove(); orbEl = null; }
     // Render final HTML once instead of re-rendering on every chunk
     if(lastBubbleEl && last){
       lastBubbleEl.innerHTML = renderMsgHtml(last.text);
@@ -5915,24 +5915,19 @@ function makeMsgRow(m){
   row.className = 'msg-row ' + m.role + (m._streaming ? ' streaming' : '');
   const content = document.createElement('div');
   content.className = 'msg-content';
-  if(m.role === 'assistant'){
-    if(m._streaming){
-      const orb = makeOrb(m.search ? 'searching' : 'composing');
-      orb.classList.add('msg-orb');
-      content.appendChild(orb);
-    } else {
-      const placeholder = document.createElement('div');
-      placeholder.className = 'msg-orb-placeholder';
-      placeholder.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" style="width:24px;height:24px;opacity:0.5;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>';
-      content.appendChild(placeholder);
-    }
+  if(m.role === 'assistant' && m._streaming){
+    const orb = makeOrb(m.search ? 'searching' : 'composing');
+    orb.classList.add('msg-orb');
+    content.appendChild(orb);
   }
   const bubbleWrap = document.createElement('div');
   bubbleWrap.className = 'msg-bubble-wrap';
-  const nameEl = document.createElement('div');
-  nameEl.className = 'msg-name';
-  nameEl.textContent = (m.role === 'user' ? (profileNick || 'User') : 'Arch');
-  bubbleWrap.appendChild(nameEl);
+  if(m.role === 'user' || m._streaming){
+    const nameEl = document.createElement('div');
+    nameEl.className = 'msg-name';
+    nameEl.textContent = (m.role === 'user' ? (profileNick || 'User') : 'Arch');
+    bubbleWrap.appendChild(nameEl);
+  }
   const bubble = document.createElement('div');
   bubble.className = 'msg-bubble';
   if(m.role === 'user' && Array.isArray(m.attachments) && m.attachments.length){
