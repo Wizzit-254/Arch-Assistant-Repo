@@ -368,14 +368,14 @@ def collect_hardware_info() -> dict:
             "Lithos-Math-1.5B.gguf (Lithos)": fsize_mb("Nue/runtime/models/llm/Lithos-Math-1.5B.gguf"),
             "Nue-Vision-0.8B.gguf (Nue Text)": fsize_mb("Nue/runtime/models/llm/Nue-Vision-0.8B.gguf"),
             "Nue-Vision-0.8B-mmproj.gguf (Nue Vision)": fsize_mb("Nue/runtime/models/llm-vision/Nue-Vision-0.8B-mmproj.gguf"),
-            "Kokoro-82M TTS + Voices": round(
-                fsize_mb("Nue/runtime/speech/kokoro/kokoro-v1.0.onnx")
-                + fsize_mb("Nue/runtime/speech/kokoro/voices-v1.0.bin"),
+            "Local Neural TTS + Voices": round(
+                fsize_mb("Nue/runtime/speech/local-tts/local-tts.onnx")
+                + fsize_mb("Nue/runtime/speech/local-tts/voices-v1.0.bin"),
                 1,
             ),
-            "Parakeet TDT 0.6B v3 STT": round(
-                fsize_mb("Nue/runtime/speech/parakeet/encoder-model.int8.onnx")
-                + fsize_mb("Nue/runtime/speech/parakeet/decoder_joint-model.int8.onnx"),
+            "Local Neural STT STT": round(
+                fsize_mb("Nue/runtime/speech/local-stt/encoder-model.int8.onnx")
+                + fsize_mb("Nue/runtime/speech/local-stt/decoder_joint-model.int8.onnx"),
                 1,
             ),
         },

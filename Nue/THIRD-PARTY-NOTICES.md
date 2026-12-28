@@ -12,14 +12,14 @@ The standalone installers also bundle the following open-source runtimes, librar
 | **LLVM OpenMP Runtime** (`libomp.dll`) | Parallel CPU inference runtime | Apache-2.0 WITH LLVM-exception |
 | **PySide6** | Desktop floating pill UI for Nue | LGPL-3.0 |
 | **onnx-asr & ONNX Runtime** | Local speech-to-text & voice activity inference | MIT |
-| **NVIDIA Parakeet TDT 0.6B v3** (INT8 ONNX) | Offline speech recognition | CC-BY-4.0 |
+| **Local Neural STT (INT8 ONNX)** (INT8 ONNX) | Offline speech recognition | CC-BY-4.0 |
 | **Silero VAD** (`silero_vad.onnx`) | Local voice activity detection & instant barge-in | MIT |
-| **Kokoro-82M v1.0** (ONNX) | Local neural text-to-speech (`nue_tts.exe`) | Apache-2.0 |
-| **eSpeak NG** | Local phonemization for Kokoro TTS | GPL-3.0-or-later |
+| **Local Neural TTS** (ONNX) | Local neural text-to-speech (`nue_tts.exe`) | Apache-2.0 |
+| **eSpeak NG** | Local phonemization for Local Neural TTS | GPL-3.0-or-later |
 | **Local Open-Weight GGUF Models** (`Canto-Fennec-1.7B.gguf`, `Lithos-Math-1.5B.gguf`, `Nue-Vision-0.8B.gguf` + `mmproj`) | Offline text, math, and screen-vision inference | Apache-2.0 |
 
 ### Attribution Notices
-- Speech recognition uses **NVIDIA Parakeet TDT 0.6B v3**, licensed under **CC-BY-4.0**.
+- Speech recognition uses **Local Neural STT (INT8 ONNX)**, licensed under **CC-BY-4.0**.
 - Local voice activity detection uses **Silero VAD**, licensed under the **MIT License**.
-- Local neural text-to-speech uses **Kokoro-82M** (Apache-2.0) with **eSpeak NG** phonemization (GPL-3.0-or-later).
+- Local neural text-to-speech uses **Local Neural TTS** (Apache-2.0) with **eSpeak NG** phonemization (GPL-3.0-or-later).
 - Local GGUF inference uses **llama.cpp / ggml**, licensed under the **MIT License**.

@@ -23,7 +23,7 @@ SOFTWARE.
 This installer bundles:
 - Electron (MIT licensed, https://github.com/electron/electron)
 - Python 3.12 (PSF licensed, https://www.python.org/downloads/)
-- Kokoro ONNX model (MIT licensed)
+- Local Neural TTS ONNX model (MIT licensed)
 - AI models: Luna 5.3 (Terra), Mushy 4.6 (Chen), Lithos (Wun) — Apache 2.0 (All custom trained models by Trevor Mwengi Kising'u)
 - VC++ Redistributable (Microsoft, free redistribution)
 

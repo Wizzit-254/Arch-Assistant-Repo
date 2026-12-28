@@ -7,8 +7,8 @@ Nue is an offline-first voice and screen-aware desktop companion built by Trevor
 
 ## What stays on your PC
 
-- **Speech-to-text:** Parakeet TDT 0.6B v3 (INT8 ONNX) and Silero VAD run 100% locally on your CPU. Microphone audio is processed in memory and discarded immediately after transcription.
-- **Text-to-speech:** Kokoro-82M v1.0 (ONNX) generates natural voice responses locally at 24 kHz with instant voice barge-in (stops speaking immediately when you speak).
+- **Speech-to-text:** Local Neural STT (INT8 ONNX) and Silero VAD run 100% locally on your CPU. Microphone audio is processed in memory and discarded immediately after transcription.
+- **Text-to-speech:** Local Neural TTS (ONNX) generates natural voice responses locally at 24 kHz with instant voice barge-in (stops speaking immediately when you speak).
 - **Local screen & text reasoning:** Nue-Vision-0.8B (Q4_K_S + on-demand mmproj F16) runs via native `llama.cpp` (`nue_vision.exe`) on loopback (`127.0.0.1`) and is automatically unloaded after 180 seconds of inactivity to reclaim RAM.
 - **User state:** Conversations, reminders, routines, and preferences are stored locally under `%LOCALAPPDATA%\Nue App` (or `%LOCALAPPDATA%\Nue`). Updating or reinstalling preserves your user data.
 

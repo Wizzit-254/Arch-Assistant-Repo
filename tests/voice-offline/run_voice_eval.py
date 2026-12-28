@@ -1,13 +1,13 @@
 """Reproducible offline speech, DSP, safety, and isolation evaluation suite for Nue v1.3.
 
 Verifies:
-  1. All 10 Kokoro-82M English voices offline synthesis (24 kHz, non-silent, duration, latency, RTF)
+  1. All 10 Local Neural TTS English voices offline synthesis (24 kHz, non-silent, duration, latency, RTF)
   2. Moonshine English Small Streaming (123M) WER & CER across clean + noisy (+20/+10/+5 dB) audio
   3. Audio DSP (44.1k/48k -> 16k resampling, VAD onset/tail preservation, clipping detection, AEC/barge-in)
   4. Strict Dictation vs Command separation (`"open Chrome"` in dictate mode NEVER runs `open_app`)
   5. Zero-egress offline enforcement
   6. Privacy blocklist (1Password / Incognito / etc.) & Tier-3 >=3.0s confirmation gate
-  7. Arch voice boundary regression check (0 Moonshine/Kokoro references inside `Arch\\`)
+  7. Arch voice boundary regression check (0 Moonshine/Local Neural TTS references inside `Arch\\`)
 
 Writes redacted JSON report to `tests\\voice-offline\\last_eval_report.json`.
 """
@@ -27,7 +27,7 @@ from typing import Any, Optional
 
 import numpy as np
 
-# Ensure CPUExecutionProvider for Kokoro ONNX across all Windows hardware tiers
+# Ensure CPUExecutionProvider for Local Neural TTS ONNX across all Windows hardware tiers
 os.environ.setdefault("ONNX_PROVIDER", "CPUExecutionProvider")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -59,7 +59,7 @@ from nue_app.platform_windows import (  # noqa: E402
     is_window_blocked,
 )
 from nue_app.stt_moonshine import MoonshineSTTEngine, apply_vocab_hints  # noqa: E402
-from nue_app.tts_kokoro import KOKORO_SAMPLE_RATE, KOKORO_VOICES, KokoroTTSEngine  # noqa: E402
+from nue_app.tts_local-tts import KOKORO_SAMPLE_RATE, KOKORO_VOICES, Local Neural TTSTTSEngine  # noqa: E402
 
 
 # ── Metrics Helpers (WER / CER / Percentiles / Noise Synthesis) ──────────────
@@ -214,7 +214,7 @@ EVAL_SENTENCES: list[str] = [
 ]
 
 
-def eval_kokoro_10_voices(tts: KokoroTTSEngine) -> tuple[bool, dict[str, Any]]:
+def eval_local-tts_10_voices(tts: Local Neural TTSTTSEngine) -> tuple[bool, dict[str, Any]]:
     results: list[dict[str, Any]] = []
     all_ok = True
     available = tts.available_voice_ids()
@@ -263,9 +263,9 @@ def eval_kokoro_10_voices(tts: KokoroTTSEngine) -> tuple[bool, dict[str, Any]]:
     }
 
 
-def eval_moonshine_wer_cer(tts: KokoroTTSEngine, stt: MoonshineSTTEngine) -> tuple[bool, dict[str, Any]]:
+def eval_moonshine_wer_cer(tts: Local Neural TTSTTSEngine, stt: MoonshineSTTEngine) -> tuple[bool, dict[str, Any]]:
     rng = np.random.default_rng(42)
-    # Synthesize clean 16 kHz evaluation waveforms using Kokoro (alternating US/UK Male/Female voices)
+    # Synthesize clean 16 kHz evaluation waveforms using Local Neural TTS (alternating US/UK Male/Female voices)
     eval_voices = ["af_heart", "am_michael", "bf_emma", "bm_george", "af_bella", "am_puck"]
     clean_clips: list[tuple[str, np.ndarray]] = []
     for idx, sentence in enumerate(EVAL_SENTENCES):
@@ -507,11 +507,11 @@ def eval_safety_and_separation() -> tuple[bool, dict[str, Any]]:
 
 
 def eval_arch_voice_boundary() -> tuple[bool, dict[str, Any]]:
-    """Verify `Arch\\` has zero references to Moonshine or Kokoro."""
+    """Verify `Arch\\` has zero references to Moonshine or Local Neural TTS."""
     arch_dir = REPO_ROOT / "Arch"
     hits: list[str] = []
     scanned_files = 0
-    pattern = re.compile(r"\b(?:moonshine|kokoro)\b", re.IGNORECASE)
+    pattern = re.compile(r"\b(?:moonshine|local-tts)\b", re.IGNORECASE)
     text_exts = {".js", ".ts", ".jsx", ".tsx", ".html", ".css", ".json", ".py", ".rs", ".md", ".cjs", ".mjs"}
 
     if arch_dir.is_dir():
@@ -531,7 +531,7 @@ def eval_arch_voice_boundary() -> tuple[bool, dict[str, Any]]:
     return len(hits) == 0, {
         "arch_dir_exists": arch_dir.is_dir(),
         "scanned_files": scanned_files,
-        "moonshine_kokoro_hits": hits,
+        "moonshine_local-tts_hits": hits,
     }
 
 
@@ -539,11 +539,11 @@ def main() -> int:
     t0 = time.perf_counter()
     paths = resolve_runtime_paths()
 
-    tts = KokoroTTSEngine(paths=paths)
+    tts = Local Neural TTSTTSEngine(paths=paths)
     stt = MoonshineSTTEngine(paths=paths, custom_vocab=["Arch", "Nue", "Spotless", "Antigravity"])
 
     try:
-        kokoro_ok, kokoro_report = eval_kokoro_10_voices(tts)
+        local-tts_ok, local-tts_report = eval_local-tts_10_voices(tts)
         moonshine_ok, moonshine_report = eval_moonshine_wer_cer(tts, stt)
     finally:
         stt.close()
@@ -552,13 +552,13 @@ def main() -> int:
     safety_ok, safety_report = eval_safety_and_separation()
     arch_ok, arch_report = eval_arch_voice_boundary()
 
-    overall_ok = kokoro_ok and moonshine_ok and dsp_ok and safety_ok and arch_ok
+    overall_ok = local-tts_ok and moonshine_ok and dsp_ok and safety_ok and arch_ok
     report = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "ok": overall_ok,
         "elapsed_s": round(time.perf_counter() - t0, 2),
         "sections": {
-            "kokoro_10_voices": {"ok": kokoro_ok, **kokoro_report},
+            "local-tts_10_voices": {"ok": local-tts_ok, **local-tts_report},
             "moonshine_123m_stt": {"ok": moonshine_ok, **moonshine_report},
             "audio_dsp_vad_aec": {"ok": dsp_ok, **dsp_report},
             "safety_and_separation": {"ok": safety_ok, **safety_report},
@@ -571,7 +571,7 @@ def main() -> int:
 
     # Concise console summary
     print(f"Nue v1.3 Offline Voice Evaluation — PASS={overall_ok} ({report['elapsed_s']}s)")
-    print(f"  Kokoro 10 Voices: {kokoro_ok} ({kokoro_report['voice_count']}/10 voices verified)")
+    print(f"  Local Neural TTS 10 Voices: {local-tts_ok} ({local-tts_report['voice_count']}/10 voices verified)")
     for cond, data in moonshine_report["conditions"].items():
         print(
             f"  Moonshine [{cond}]: ok={data['ok']} WER={data['mean_wer']*100:.1f}% "
@@ -580,7 +580,7 @@ def main() -> int:
         )
     print(f"  DSP/VAD/AEC: {dsp_ok}")
     print(f"  Safety & Separation: {safety_ok}")
-    print(f"  Arch Voice Boundary (0 hits): {arch_ok} (hits={len(arch_report['moonshine_kokoro_hits'])})")
+    print(f"  Arch Voice Boundary (0 hits): {arch_ok} (hits={len(arch_report['moonshine_local-tts_hits'])})")
     print(f"  Report written to: {report_path}")
     return 0 if overall_ok else 1
 
