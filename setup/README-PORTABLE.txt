@@ -5,7 +5,7 @@
   WHAT TO COPY
   -------------
   Copy the WHOLE "Arch-Assistant-App" folder. Everything needed is inside it:
-  the Electron app, the Rust backend, the Kokoro voice model, the local Canto-Fennec
+  the Electron app, the Rust backend, the local neural voice model, the local Canto-Fennec
   models, and the MathJax LaTeX renderer.
 
   Keep the folder structure intact - the app finds its files relative to

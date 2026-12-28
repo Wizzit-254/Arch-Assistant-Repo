@@ -11,7 +11,7 @@
 
 - Ensure the target text field (Notepad, Word, IDE, browser) has the cursor focused before activating **Dictate**.
 - In Windows Settings → Privacy & security → Microphone, allow desktop apps to access the microphone and verify your default input device.
-- Speak naturally; Silero VAD detects speech onset and cuts off Kokoro narration immediately when you interrupt.
+- Speak naturally; Silero VAD detects speech onset and cuts off Local Neural TTS narration immediately when you interrupt.
 
 ## Screen understanding or offline model is slow
 

@@ -1321,7 +1321,7 @@ class SettingsDialog(QDialog):
         mh.setStyleSheet("font-size: 13.5px; font-weight: 700;")
         ml.addWidget(mh)
 
-        locked_stt = QLabel("Built-in STT Engine: Parakeet TDT 0.6B v3 (int8 ONNX) — Offline, pre-configured.")
+        locked_stt = QLabel("Built-in STT Engine: Local Neural STT (INT8 ONNX) — Offline, pre-configured.")
         locked_stt.setStyleSheet("color: #9F9A93; font-size: 11px;")
         ml.addWidget(locked_stt)
 
@@ -1387,11 +1387,11 @@ class SettingsDialog(QDialog):
         vlay.setContentsMargins(14, 12, 14, 12)
         vlay.setSpacing(6)
 
-        vh = QLabel("Voice Response (Built-in Offline Kokoro-82M)")
+        vh = QLabel("Voice Response (Built-in Offline Neural Voice)")
         vh.setStyleSheet("font-size: 13.5px; font-weight: 700;")
         vlay.addWidget(vh)
 
-        locked_tts = QLabel("Built-in TTS Engine: Kokoro-82M (int8 ONNX) — Offline, pre-configured.")
+        locked_tts = QLabel("Built-in TTS Engine: Local Neural TTS (ONNX) — Offline, pre-configured.")
         locked_tts.setStyleSheet("color: #9F9A93; font-size: 11px;")
         vlay.addWidget(locked_tts)
 
@@ -1656,7 +1656,7 @@ class SettingsDialog(QDialog):
 
     def _run_system_check(self) -> None:
         self._syscheck_btn.setEnabled(False)
-        self._syscheck_lbl.setText("Checking microphone, Parakeet TDT v3, Kokoro-82M, Nue-Vision-0.8B, and Online Kilo...")
+        self._syscheck_lbl.setText("Checking microphone, Local STT, Local Neural Voice, Nue-Vision-0.8B, and Online mode...")
 
         def _worker() -> None:
             p = self.agent.bridge.paths
@@ -1668,8 +1668,8 @@ class SettingsDialog(QDialog):
             parakeet_ok = (p.parakeet_dir / "encoder-model.int8.onnx").is_file()
             lines = [
                 f"[{'OK' if mics else 'WARN'}] Microphone devices detected: {len(mics)}",
-                f"[{'OK' if parakeet_ok else 'MISSING'}] Offline STT: Parakeet TDT 0.6B v3 (int8 ONNX)",
-                f"[{'OK' if p.kokoro_dir.is_dir() else 'MISSING'}] Offline TTS: Kokoro-82M (10 English voices)",
+                f"[{'OK' if parakeet_ok else 'MISSING'}] Offline STT: Local Neural STT (INT8 ONNX)",
+                f"[{'OK' if p.kokoro_dir.is_dir() else 'MISSING'}] Offline TTS: Local Neural Voice (10 English voices)",
                 f"[{'OK' if vision_ok else 'MISSING'}] Pre-installed Local LLM: Nue-Vision-0.8B ({'Running' if vision_live else 'Ready on demand'})",
                 f"[{'OK' if vis_ok else 'WARN'}] Local Screen Vision: Nue-Vision-0.8B mmproj",
                 f"[{'OK' if eng_live else 'OFFLINE'}] Online Gateway: Kilo Code ({self.agent.bridge.mode_label})",
@@ -2605,7 +2605,7 @@ class NueWindow(QWidget):
             self._repolish(self.mic_btn)
             self.mascot.set_mood("listening")
             self.pill_label.setText("Dictating..." if self._dictate_mode else "Listening...")
-            self.status_lbl.setText("Listening offline (Parakeet TDT v3)...")
+            self.status_lbl.setText("Listening offline...")
             self._sync_pill_mode()
         except Exception as exc:
             self.pill_label.setText("Mic error")

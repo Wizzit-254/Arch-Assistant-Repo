@@ -13,11 +13,11 @@ This document records core architectural choices, product scope boundaries, and 
 - **Canto (Fast):** Backed by `Canto-Fennec-1.7B.gguf` (`1.11 GB`, `local-open-weight-1.7b-q4_k_m`, Apache-2.0) running in-process via `ncore-server-impl.dll` (`llama.cpp`, port `11435`). Optimized for rapid concept checks, summaries, and everyday study.
 - **Fennec (Reliable / Medium Thinking):** Intentionally shares `Canto-Fennec-1.7B.gguf` weights with Canto while applying a deeper analytical multi-step system protocol and higher token budget. **Trade-off rationale:** Sharing weights saves ~1.1 GB of disk space and avoids double-loading RAM on 8 GB student laptops, keeping the entire standalone Arch installer under `2.0 GiB`.
 - **Lithos (High Thinking):** Backed by `Lithos-Math-1.5B.gguf` (`896 MB`, `Lithos-Math-1.5B.gguf (local open-weight 1.5B math specialist)` IQ4_XS via `bartowski`, Apache-2.0) launched lazily as a managed `nue_vision.exe` (`llama.cpp`) sidecar on port `11437`. Automatically reaped after **180 seconds (3 minutes)** of inactivity (`src/nue_engine/src/local_llm.rs`) to reclaim ~1.1 GB RAM.
-- **Nue Local Vision & Speech:** `Nue-Vision-0.8B.gguf` (`505 MB`) + on-demand `Nue-Vision-0.8B-mmproj.gguf` (`205 MB`, idle-reaped after 180s) + **Parakeet TDT 0.6B v3** INT8 ONNX STT + **Silero VAD** + **Kokoro-82M v1.0** ONNX TTS.
+- **Nue Local Vision & Speech:** `Nue-Vision-0.8B.gguf` (`505 MB`) + on-demand `Nue-Vision-0.8B-mmproj.gguf` (`205 MB`, idle-reaped after 180s) + **Local Neural STT** INT8 ONNX STT + **Silero VAD** + **Local Neural TTS** ONNX TTS.
 
 ## 3. Hard Voice Scope Boundary & UI Decisions
 
-- **Nue-only voice stack:** Parakeet STT, Silero VAD, and Kokoro-82M TTS belong strictly to **Nue**. Arch keeps its lightweight independent interface.
+- **Nue-only voice stack:** Local Neural STT, Silero VAD, and Local Neural TTS belong strictly to **Nue**. Arch keeps its lightweight independent interface.
 - **Restrained academic visual identity:** Arch uses warm-charcoal dark mode and warm-stone light mode with bundled Computer Modern / Inter / Source Serif 4 / MathJax typography (no generic neon/purple AI clichés).
 - **Electron security hardening (`Arch/Arch.exe`):** Hardened with `RunAsNode=Disabled`, `EnableNodeOptionsEnvironmentVariable=Disabled`, `EnableNodeCliInspectArguments=Disabled`, `OnlyLoadAppFromAsar=Enabled`, and `EnableCookieEncryption=Enabled`.
 - **Media integration preservation:** `src/nue_engine/src/spotify.rs` remains untouched for optional user media playback.

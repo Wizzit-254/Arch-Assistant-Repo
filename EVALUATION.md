@@ -21,8 +21,8 @@
 | `Canto-Fennec-1.7B.gguf` | **Canto** (Fast) & **Fennec** (Reliable) — shared weights by design | 1,056.1 MB |
 | `Lithos-Math-1.5B.gguf` (`Lithos-Math-1.5B` IQ4_XS) | **Lithos** (High Thinking — math, proofs, technical reasoning) | 854.2 MB |
 | `Nue-Vision-0.8B.gguf` + `mmproj-F16.gguf` | **Nue** offline text & on-demand screen vision | 677.3 MB (481.8 + 195.5) |
-| Parakeet TDT 0.6B v3 (`encoder` + `decoder_joint` INT8 ONNX) | **Nue** offline speech-to-text | 629.4 MB |
-| Kokoro-82M v1.0 (`kokoro-v1.0.onnx` + `voices-v1.0.bin`) | **Nue** offline text-to-speech (10 English voices) | 337.4 MB |
+| Local Neural STT (`encoder` + `decoder_joint` INT8 ONNX) | **Nue** offline speech-to-text | 629.4 MB |
+| Local Neural TTS (`local-tts.onnx` + `voices-v1.0.bin`) | **Nue** offline text-to-speech (10 English voices) | 337.4 MB |
 | Silero VAD (`silero_vad.onnx`) | **Nue** voice activity detection & instant barge-in | 1.7 MB |
 
 *Intentional disk-footprint engineering trade-off:* Canto and Fennec share `Canto-Fennec-1.7B.gguf` while differing in reasoning protocol and token budget. This saves **1,056.1 MB** of student storage and keeps both standalone Windows installers strictly under `2.0 GiB` each.

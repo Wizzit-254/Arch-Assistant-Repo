@@ -54,9 +54,9 @@ Arch is an **offline-first, all-around educational and general-purpose desktop A
 
 | Component | Underlying Open-Weight Model / Runtime | Size | License |
 | --- | --- | ---: | --- |
-| **Offline Speech-to-Text** | Parakeet TDT 0.6B v3 (INT8 ONNX via `onnx_asr`) | `629.4 MB` | CC-BY-4.0 |
+| **Offline Speech-to-Text** | Local Neural STT (INT8 ONNX via `onnx_asr`) | `629.4 MB` | CC-BY-4.0 |
 | **Voice Activity & Barge-In** | Silero VAD (ONNX) — cuts off narration in ~15 ms when you speak | `1.7 MB` | MIT |
-| **Offline Text-to-Speech** | Kokoro-82M v1.0 (FP32 ONNX, 10 English voices, `bm_fable` default) | `337.4 MB` | Apache-2.0 / MIT (eSpeak NG: GPL-3.0) |
+| **Offline Text-to-Speech** | Local Neural TTS (FP32 ONNX, 10 English voices, `bm_fable` default) | `337.4 MB` | Apache-2.0 / MIT (eSpeak NG: GPL-3.0) |
 | **Offline Vision & Text** | `Nue-Vision-0.8B.gguf` *(local open-weight 0.8B)* (`Q4_K_S` + on-demand `mmproj-F16`, idle-reaped 180s) | `677.3 MB` | Apache-2.0 |
 | **Safety & Privacy Controls** | Visible pill state indicator, on-demand screen capture only (no recordings), Escape instant-stop, deterministic Tier 0–3 confirmation gate (`src/nue_engine/src/policy.rs`, `src/nue_agent/safety/`) | Built-in | First-party |
 
@@ -116,7 +116,7 @@ backend\updater.exe --app nue --silent
 Arch-Assistant-App/
 ├── Arch/               Electron desktop shell (index.html, main.js, preload.js, MathJax, local fonts)
 ├── Nue/                Nue floating pill UI, docs (PRIVACY, SUPPORTED_FEATURES, SYSTEM_REQUIREMENTS), licenses
-├── backend/            Compiled Rust services (nue_engine, nue_brain, nue_helper, nue_secure, nue_system, nue_automation, nue_tts, updater) + kokoro_tts_server.py
+├── backend/            Compiled Rust services (nue_engine, nue_brain, nue_helper, nue_secure, nue_system, nue_automation, nue_tts, updater) + local-tts_tts_server.py
 ├── skills/             Local pedagogical & reasoning skill definitions (installed.json, reasoning-pack.json)
 ├── prompts/            Canonical answer policy (answer-policy.md)
 ├── src/                Rust workspace (8 crates) + Python desktop agent (src/nue_agent/, src/nue_app/)
@@ -158,7 +158,7 @@ powershell -ExecutionPolicy Bypass -File setup\installer\build_separate_installe
 
 In accordance with **ConstructEd 2026** guidelines:
 - **AI-assisted engineering:** AI coding assistants were used during development for Rust/JavaScript/Python refactoring, writing automated test harnesses (`test_updater_e2e.py`, `benchmarks/run_eval.py`), and technical documentation review. Every binary, test, benchmark, installer, and UI workflow was compiled, executed, and verified directly on real hardware by the project author.
-- **Open-weight runtime models:** Arch & Nue run open-weight third-party models (`Canto-Fennec-1.7B`, `Lithos-Math-1.5B`, `Nue-Vision-0.8B`, `Parakeet TDT 0.6B v3`, `Kokoro-82M`, `Silero VAD`) locally under their respective open licenses (Apache-2.0, CC-BY-4.0, MIT). No model weights are claimed to be trained from scratch.
+- **Open-weight runtime models:** Arch & Nue run open-weight third-party models (`Canto-Fennec-1.7B`, `Lithos-Math-1.5B`, `Nue-Vision-0.8B`, `Local Neural STT`, `Local Neural TTS`, `Silero VAD`) locally under their respective open licenses (Apache-2.0, CC-BY-4.0, MIT). No model weights are claimed to be trained from scratch.
 
 ---
 

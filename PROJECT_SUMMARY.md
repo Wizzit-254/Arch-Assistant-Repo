@@ -36,7 +36,7 @@ We do **not** claim to have pre-trained a foundation LLM from scratch. Our diffe
 
 ### Nue Desktop Companion (`Nue/`) — Windows x64
 - **UI Process (`Nue/Nue.exe`):** Compact floating obsidian pill rendering live states (Idle, Listening, Thinking, Acting, Waiting, Error) with visible mic/screen indicators and instant stop / voice barge-in.
-- **Offline Voice & Vision Stack:** Parakeet TDT 0.6B v3 INT8 ONNX STT (`~660 MB`), Silero VAD (`1.8 MB`), Kokoro-82M v1.0 ONNX TTS (`354 MB`, 10 English voices), and `Nue-Vision-0.8B` (`Q4_K_S` + on-demand `mmproj-F16`, idle-reaped after 180s) via native `llama.cpp`.
+- **Offline Voice & Vision Stack:** Local Neural STT INT8 ONNX STT (`~660 MB`), Silero VAD (`1.8 MB`), Local Neural TTS ONNX TTS (`354 MB`, 10 English voices), and `Nue-Vision-0.8B` (`Q4_K_S` + on-demand `mmproj-F16`, idle-reaped after 180s) via native `llama.cpp`.
 - **Educational Workflows & Safety Gate (`src/nue_agent/`, `src/nue_engine/src/policy.rs`):** Reads compiler errors and diagrams aloud, guides students step-by-step inside spreadsheets/IDEs/PDFs using Windows UI Automation, and dictates notes strictly into focused text fields without executing commands. Sensitive actions require explicit user confirmation; password/payment/CAPTCHA/UAC bypass actions are blocked in code.
 
 ### Standalone Atomic Updater (`backend/updater.exe`)

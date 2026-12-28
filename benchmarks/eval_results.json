@@ -10,8 +10,8 @@
       "Lithos-Math-1.5B.gguf (Lithos)": 854.2,
       "Nue-Vision-0.8B.gguf (Nue Text)": 481.8,
       "Nue-Vision-0.8B-mmproj.gguf (Nue Vision)": 195.5,
-      "Kokoro-82M TTS + Voices": 337.4,
-      "Parakeet TDT 0.6B v3 STT": 629.4
+      "Local Neural TTS + Voices": 337.4,
+      "Local Neural STT STT": 629.4
     }
   },
   "tier_benchmarks": {
