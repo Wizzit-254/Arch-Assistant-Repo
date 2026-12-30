@@ -1,0 +1,99 @@
+{
+  "name": "Arch & Nue Official iOS Source",
+  "identifier": "ke.co.archai.altstore",
+  "subtitle": "Arch AI study assistant & Nue voice/OCR companion for iOS",
+  "description": "Official AltStore and SideStore v2 source for Arch & Nue iOS releases built from https://github.com/Wizzit-254/Arch-Assistant-Repo.",
+  "sourceURL": "https://raw.githubusercontent.com/Wizzit-254/Arch-Assistant-Repo/main/ios/altstore-source.json",
+  "website": "https://arch-ai.co.ke",
+  "tintColor": "#8EA2FF",
+  "apps": [
+    {
+      "name": "Arch & Nue",
+      "bundleIdentifier": "ke.co.archai.companion",
+      "developerName": "Trevor Kising'u",
+      "subtitle": "Arch AI chatbot + Nue floating voice & Vision OCR companion",
+      "localizedDescription": "Unified iOS companion combining Arch (Canto, Fennec, and Lithos tiers with Socratic learning skills and multi-chat streaming) and Nue (black floating pill UI, on-device speech dictation, fast voice narration with barge-in, and 100% local Apple Vision OCR). Stores BYOK credentials strictly in iOS Keychain and enforces zero-egress Offline-Only mode.",
+      "iconURL": "https://raw.githubusercontent.com/Wizzit-254/Arch-Assistant-Repo/main/ios/ArchNueCompanion/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+      "tintColor": "#8EA2FF",
+      "category": "education",
+      "versions": [
+        {
+          "version": "3.5.0",
+          "buildVersion": "350",
+          "date": "2026-12-30",
+          "localizedDescription": "Full SwiftUI Arch & Nue companion with Keychain BYOK Kilo Gateway streaming, Local Arch Desktop Wi-Fi LAN pairing, Canto/Fennec/Lithos model tiers, Socratic learning skills, Nue floating pill with on-device dictation, Vision OCR, and Siri Shortcuts.",
+          "downloadURL": "https://github.com/Wizzit-254/Arch-Assistant-Repo/releases/download/v3.5.0-ios/ArchNueCompanion-v3.5.0.ipa",
+          "size": 0,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSMicrophoneUsageDescription": "Nue uses the microphone for foreground voice questions and in-app dictation only when you tap the mic or dictate button.",
+          "NSSpeechRecognitionUsageDescription": "Nue uses on-device speech recognition for foreground dictation and voice requests.",
+          "NSPhotoLibraryUsageDescription": "Arch and Nue read only screenshots or images you explicitly select to perform on-device Apple Vision OCR.",
+          "NSLocalNetworkUsageDescription": "Arch and Nue optionally discover and connect to your own Arch Desktop backend on your local Wi-Fi network when Local Arch Desktop mode is selected."
+        }
+      }
+    },
+    {
+      "name": "Arch",
+      "bundleIdentifier": "ke.co.archai.arch",
+      "developerName": "Trevor Kising'u",
+      "subtitle": "Offline-first educational & coding AI assistant for iOS",
+      "localizedDescription": "Standalone Arch iOS app featuring Canto, Fennec, and Lithos tiers, Socratic Tutor, Misconception Diagnostic, Prerequisite Mapper, multi-chat background streaming, Keychain BYOK Kilo Gateway, and Local Arch Desktop Wi-Fi pairing.",
+      "iconURL": "https://raw.githubusercontent.com/Wizzit-254/Arch-Assistant-Repo/main/ios/ArchNueCompanion/Resources/Assets.xcassets/ArchAppIcon.appiconset/AppIcon-1024.png",
+      "tintColor": "#8EA2FF",
+      "category": "education",
+      "versions": [
+        {
+          "version": "3.5.0",
+          "buildVersion": "350",
+          "date": "2026-12-30",
+          "localizedDescription": "Initial standalone Arch iOS release.",
+          "downloadURL": "https://github.com/Wizzit-254/Arch-Assistant-Repo/releases/download/v3.5.0-ios/Arch-iOS-v3.5.0.ipa",
+          "size": 0,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSPhotoLibraryUsageDescription": "Arch reads only screenshots or photos you explicitly select to perform on-device Apple Vision OCR.",
+          "NSLocalNetworkUsageDescription": "Arch optionally discovers and connects to your own Arch Desktop backend on your local Wi-Fi network when Local Arch Desktop mode is selected."
+        }
+      }
+    },
+    {
+      "name": "Nue",
+      "bundleIdentifier": "ke.co.archai.nue",
+      "developerName": "Trevor Kising'u",
+      "subtitle": "Voice, dictation & on-device Vision OCR companion",
+      "localizedDescription": "Standalone Nue iOS companion with the iconic pure-black floating pill and expressive white eyes, on-device speech dictation, fast voice narration with immediate barge-in, and 100% local Apple Vision OCR.",
+      "iconURL": "https://raw.githubusercontent.com/Wizzit-254/Arch-Assistant-Repo/main/ios/ArchNueCompanion/Resources/Assets.xcassets/NueAppIcon.appiconset/AppIcon-1024.png",
+      "tintColor": "#E07A5F",
+      "category": "productivity",
+      "versions": [
+        {
+          "version": "3.5.0",
+          "buildVersion": "350",
+          "date": "2026-12-30",
+          "localizedDescription": "Initial standalone Nue iOS release.",
+          "downloadURL": "https://github.com/Wizzit-254/Arch-Assistant-Repo/releases/download/v3.5.0-ios/Nue-iOS-v3.5.0.ipa",
+          "size": 0,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSMicrophoneUsageDescription": "Nue uses the microphone for foreground voice questions and in-app dictation when you tap the mic or dictate button.",
+          "NSSpeechRecognitionUsageDescription": "Nue uses on-device speech recognition for foreground dictation and voice requests.",
+          "NSPhotoLibraryUsageDescription": "Nue reads only screenshots or images you explicitly select to perform on-device Apple Vision OCR.",
+          "NSLocalNetworkUsageDescription": "Nue optionally discovers and connects to your own Arch Desktop backend on your local Wi-Fi network when Local Arch Desktop mode is selected."
+        }
+      }
+    }
+  ]
+}

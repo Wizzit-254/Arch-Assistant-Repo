@@ -11,49 +11,68 @@ on:
         default: "arm64"
         required: true
       release_tag:
-        description: "Optional GitHub Release tag to attach the built .dmg to (e.g. v3.1.0)"
-        default: "v3.1.0"
+        description: "Optional GitHub Release tag to attach the built .dmg to (e.g. v3.5.0)"
+        default: "v3.5.0"
         required: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-macos-dmg:
     runs-on: macos-15
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Build native macOS .dmg installer (Arch Assistant.app + Nue.app)
         env:
-          APP_VERSION: "3.1.0"
+          APP_VERSION: "3.5.0"
+          INPUT_ARCH: ${{ github.event.inputs.arch || 'arm64' }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
         run: |
+          set -euo pipefail
           chmod +x macos/build_macos_dmg.sh
-          ./macos/build_macos_dmg.sh "${{ github.event.inputs.arch || 'arm64' }}"
-      - uses: actions/upload-artifact@v4
+          ./macos/build_macos_dmg.sh "$INPUT_ARCH"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: arch-assistant-macos-dmg-${{ github.event.inputs.arch || 'arm64' }}
           path: |
             dist-macos/*.dmg
             dist-macos/*.dmg.sha256
-      - name: Upload .dmg to GitHub Release v3.1.0
+      - name: Upload .dmg to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_RELEASE_TAG: ${{ github.event.inputs.release_tag || 'v3.5.0' }}
         run: |
-          TAG="${{ github.event.inputs.release_tag || 'v3.1.0' }}"
-          gh release upload "$TAG" dist-macos/*.dmg dist-macos/*.dmg.sha256 --clobber
+          set -euo pipefail
+          gh release upload "$INPUT_RELEASE_TAG" dist-macos/*.dmg dist-macos/*.dmg.sha256 --clobber
 
   verify-ios-source:
     runs-on: macos-15
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - name: Type-check iOS SwiftUI companion source against iOS SDK
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Generate Xcode project and build all iOS targets for Simulator
         run: |
-          SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-          swiftc -typecheck -parse-as-library -sdk "$SDK_PATH" -target arm64-apple-ios17.0-simulator ios/ArchNueCompanion/ArchNueCompanionApp.swift
+          set -euo pipefail
+          brew install xcodegen
+          cd ios
+          xcodegen generate --spec project.yml
+          for SCHEME in ArchNueCompanion ArchIOS NueIOS; do
+            xcodebuild build \
+              -project ArchNueCompanion.xcodeproj \
+              -scheme "$SCHEME" \
+              -sdk iphonesimulator \
+              -destination "generic/platform=iOS Simulator" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY=""
+          done

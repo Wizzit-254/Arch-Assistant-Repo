@@ -2,19 +2,68 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>$(DEVELOPMENT_LANGUAGE)</string>
   <key>CFBundleDisplayName</key>
   <string>Arch &amp; Nue</string>
+  <key>CFBundleExecutable</key>
+  <string>$(EXECUTABLE_NAME)</string>
   <key>CFBundleIdentifier</key>
-  <string>ke.co.archai.companion</string>
-  <key>CFBundleVersion</key>
-  <string>310</string>
+  <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>$(PRODUCT_NAME)</string>
+  <key>CFBundlePackageType</key>
+  <string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
   <key>CFBundleShortVersionString</key>
-  <string>3.1.0</string>
+  <string>$(MARKETING_VERSION)</string>
+  <key>CFBundleVersion</key>
+  <string>$(CURRENT_PROJECT_VERSION)</string>
+  <key>ITSAppUsesNonExemptEncryption</key>
+  <false/>
+  <key>LSRequiresIPhoneOS</key>
+  <true/>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoads</key>
+    <false/>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_arch-assistant._tcp</string>
+  </array>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Arch and Nue optionally discover and connect to your own Arch Desktop backend on your local Wi-Fi network when Local Arch Desktop mode is selected.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Nue uses the microphone for foreground voice questions and in-app dictation when you tap the mic button.</string>
+  <string>Nue uses the microphone for foreground voice questions and in-app dictation only when you tap the mic or dictate button.</string>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>Arch and Nue read only screenshots or images you explicitly select to perform on-device Apple Vision OCR.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Nue uses on-device speech recognition for foreground dictation and voice requests.</string>
-  <key>NSPhotoLibraryUsageDescription</key>
-  <string>Nue reads only screenshots or images you explicitly select to perform on-device Vision OCR.</string>
+  <key>UILaunchScreen</key>
+  <dict>
+    <key>UIColorName</key>
+    <string></string>
+  </dict>
+  <key>UIRequiredDeviceCapabilities</key>
+  <array>
+    <string>arm64</string>
+  </array>
+  <key>UISupportedInterfaceOrientations</key>
+  <array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+  <key>UISupportedInterfaceOrientations~ipad</key>
+  <array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationPortraitUpsideDown</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
 </dict>
 </plist>

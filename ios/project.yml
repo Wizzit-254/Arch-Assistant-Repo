@@ -1,0 +1,105 @@
+name: ArchNueCompanion
+options:
+  bundleIdPrefix: ke.co.archai
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  defaultConfig: Release
+
+settings:
+  base:
+    MARKETING_VERSION: "3.5.0"
+    CURRENT_PROJECT_VERSION: "350"
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    SUPPORTS_MACCATALYST: NO
+
+targets:
+  ArchNueCompanion:
+    type: application
+    platform: iOS
+    sources:
+      - path: ArchNueCompanion/Sources/Core
+      - path: ArchNueCompanion/Sources/State
+      - path: ArchNueCompanion/Sources/Views
+      - path: ArchNueCompanion/Sources/Apps/ArchNueCompanionApp.swift
+      - path: ArchNueCompanion/Resources/Assets.xcassets
+      - path: ArchNueCompanion/PrivacyInfo.xcprivacy
+    settings:
+      base:
+        PRODUCT_NAME: ArchNueCompanion
+        PRODUCT_BUNDLE_IDENTIFIER: ke.co.archai.companion
+        INFOPLIST_FILE: ArchNueCompanion/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ArchNueCompanion/ArchNueCompanion.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    scheme:
+      testTargets:
+        - ArchNueCompanionTests
+        - ArchNueCompanionUITests
+      gatherCoverageData: false
+
+  ArchIOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: ArchNueCompanion/Sources/Core
+      - path: ArchNueCompanion/Sources/State
+      - path: ArchNueCompanion/Sources/Views
+      - path: ArchNueCompanion/Sources/Apps/ArchStandaloneApp.swift
+      - path: ArchNueCompanion/Resources/Assets.xcassets
+      - path: ArchNueCompanion/PrivacyInfo.xcprivacy
+    settings:
+      base:
+        PRODUCT_NAME: Arch
+        PRODUCT_BUNDLE_IDENTIFIER: ke.co.archai.arch
+        INFOPLIST_FILE: ArchNueCompanion/ArchInfo.plist
+        CODE_SIGN_ENTITLEMENTS: ArchNueCompanion/ArchNueCompanion.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: ArchAppIcon
+    scheme: {}
+
+  NueIOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: ArchNueCompanion/Sources/Core
+      - path: ArchNueCompanion/Sources/State
+      - path: ArchNueCompanion/Sources/Views
+      - path: ArchNueCompanion/Sources/Apps/NueStandaloneApp.swift
+      - path: ArchNueCompanion/Resources/Assets.xcassets
+      - path: ArchNueCompanion/PrivacyInfo.xcprivacy
+    settings:
+      base:
+        PRODUCT_NAME: Nue
+        PRODUCT_BUNDLE_IDENTIFIER: ke.co.archai.nue
+        INFOPLIST_FILE: ArchNueCompanion/NueInfo.plist
+        CODE_SIGN_ENTITLEMENTS: ArchNueCompanion/ArchNueCompanion.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: NueAppIcon
+    scheme: {}
+
+  ArchNueCompanionTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ArchNueCompanion/Tests/ArchNueCompanionTests
+    dependencies:
+      - target: ArchNueCompanion
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ke.co.archai.companion.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+  ArchNueCompanionUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: ArchNueCompanion/Tests/ArchNueCompanionUITests
+    dependencies:
+      - target: ArchNueCompanion
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ke.co.archai.companion.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: ArchNueCompanion
