@@ -43,7 +43,7 @@ concurrency:
 jobs:
   ios-sandbox-and-build:
     name: Build, Test in iOS Simulator & Package IPAs
-    runs-on: macos-15
+    runs-on: macos-latest
     permissions:
       contents: read
     env:
@@ -53,13 +53,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Select latest Xcode 16 toolchain
+      - name: Verify Xcode toolchain
         run: |
           set -euo pipefail
-          LATEST_XCODE="$(ls -d /Applications/Xcode_16*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)"
-          if [[ -n "$LATEST_XCODE" ]]; then
-            sudo xcode-select -s "$LATEST_XCODE"
-          fi
+          xcode-select -p
           xcodebuild -version
 
       - name: Build Simulator .app.zip & Device .ipa installers

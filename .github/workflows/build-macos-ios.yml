@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   build-macos-dmg:
-    runs-on: macos-15
+    runs-on: macos-latest
     permissions:
       contents: write
     steps:
@@ -55,7 +55,7 @@ jobs:
           gh release upload "$INPUT_RELEASE_TAG" dist-macos/*.dmg dist-macos/*.dmg.sha256 --clobber
 
   verify-ios-source:
-    runs-on: macos-15
+    runs-on: macos-latest
     permissions:
       contents: read
     steps:
