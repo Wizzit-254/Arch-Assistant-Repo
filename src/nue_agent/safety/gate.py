@@ -27,6 +27,7 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlparse
 
 from nue_agent.actions.schema import RiskLevel, TOOL_SPECS, validate_tool_call
 
@@ -50,6 +51,14 @@ _PS_READONLY_PREFIX_RE = re.compile(
 )
 _PS_MUTATING_RE = re.compile(
     r"(>|>>|\bSet-|\bNew-|\bRemove-|\bClear-|\bStop-|\bRestart-|\bStart-Process|\bInvoke-WebRequest|\bInvoke-RestMethod|\bInvoke-Expression|\biex\b|\bcurl\b|\bwget\b|\bdel\b|\berase\b|\brm\b|\brmdir\b|\bren\b|\bmv\b|\bcp\b|\breg\s+(add|delete|import)|\bnetsh\b|\bschtasks\b|\bwinget\s+(install|uninstall|upgrade)|\bchoco\b|\bmsiexec\b|\bpip\s+install|\bnpm\s+install|\bshutdown\b|\bformat\b|\btaskkill\b|\bchmod\b|\bicacls\b|\bAdd-MpPreference|\bSet-MpPreference|\bDisable-)",
+    re.IGNORECASE,
+)
+_PS_UNSAFE_READONLY_META_RE = re.compile(
+    r"(\r|\n|\$\(|@\(|`|&|::|\{|\}|=|-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\b|\bFromBase64String\b|\bDownloadString\b|\bDownloadFile\b|\bWebClient\b|\bStart-BitsTransfer\b)",
+    re.IGNORECASE,
+)
+_SENSITIVE_PATH_RE = re.compile(
+    r"(?:^|[\\/])(?:\.ssh|\.aws|\.gnupg|\.env(?:\.[^\\/\s'\"]*)?|agent_handoff\.local\.md|online_bootstrap_key\.txt|engine_session\.bin|online\.bin|nue\s+app[\\/]secure)(?:$|[\\/\s'\"])",
     re.IGNORECASE,
 )
 _PS_FORBIDDEN_RE = re.compile(
@@ -181,6 +190,34 @@ def send_to_recycle_bin(path: str | Path) -> Tuple[bool, str]:
     return True, f"Moved to Recycle Bin: {abs_path}"
 
 
+def _expand_local_path(raw: str) -> str:
+    return os.path.expandvars(os.path.expanduser(str(raw or "").strip()))
+
+
+def _is_sensitive_path(raw: str) -> bool:
+    if not raw:
+        return False
+    expanded = _expand_local_path(raw)
+    return bool(_SENSITIVE_PATH_RE.search(raw) or _SENSITIVE_PATH_RE.search(expanded))
+
+
+def _is_local_offline_url(url: str) -> bool:
+    raw = str(url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return False
+    scheme = (parsed.scheme or "").lower()
+    if scheme == "file":
+        return True
+    if scheme in ("http", "https"):
+        host = (parsed.hostname or "").lower()
+        return host in ("127.0.0.1", "localhost", "::1")
+    return False
+
+
 # ── Safety Decision & Human Confirmation Store ─────────────────────────────
 
 @dataclass
@@ -260,14 +297,21 @@ class SafetyGate:
             cmd = str(args.get("command", "")).strip()
             if _PS_FORBIDDEN_RE.search(cmd):
                 return RiskLevel.FORBIDDEN, "Disabling security controls or bypassing UAC is strictly forbidden.", cmd[:120]
-            if _PS_READONLY_PREFIX_RE.match(cmd) and not _PS_MUTATING_RE.search(cmd) and ";" not in cmd and "|" not in cmd:
+            if (
+                _PS_READONLY_PREFIX_RE.match(cmd)
+                and not _PS_MUTATING_RE.search(cmd)
+                and not _PS_UNSAFE_READONLY_META_RE.search(cmd)
+                and not _SENSITIVE_PATH_RE.search(cmd)
+                and ";" not in cmd
+                and "|" not in cmd
+            ):
                 return RiskLevel.READ, "Read-only PowerShell inspection.", cmd[:120]
-            return RiskLevel.SENSITIVE, "Shell command may modify system or files; requires explicit confirmation.", cmd[:160]
+            return RiskLevel.SENSITIVE, "Shell command may modify system or access sensitive data; requires explicit confirmation.", cmd[:160]
 
         # 2. Offline mode network block
         if self.offline_mode and tool_name in ("web_search", "browser_navigate"):
             url = str(args.get("url", ""))
-            is_local = url.startswith(("http://127.0.0.1", "http://localhost", "file://"))
+            is_local = _is_local_offline_url(url)
             if tool_name == "web_search" or not is_local:
                 return RiskLevel.FORBIDDEN, "Offline mode enforces zero network requests.", url or str(args.get("query", ""))
 
@@ -275,17 +319,30 @@ class SafetyGate:
         if tool_name == "file_delete":
             return RiskLevel.SENSITIVE, "Deleting files (to Recycle Bin) requires user confirmation.", str(args.get("path", ""))
 
+        if tool_name == "file_read":
+            p_raw = str(args.get("path", ""))
+            if _is_sensitive_path(p_raw):
+                return RiskLevel.SENSITIVE, "Reading a sensitive credential or secret file requires user confirmation.", p_raw
+            return RiskLevel.READ, "Reading local file.", p_raw
+
         if tool_name == "file_write":
-            p = str(args.get("path", ""))
-            if os.path.exists(p):
-                return RiskLevel.SENSITIVE, "Overwriting an existing file requires user confirmation.", p
-            return RiskLevel.REVERSIBLE, "Creating a new file.", p
+            p_raw = str(args.get("path", ""))
+            p_exp = _expand_local_path(p_raw)
+            if _is_sensitive_path(p_raw):
+                return RiskLevel.SENSITIVE, "Writing to a sensitive credential or config file requires user confirmation.", p_raw
+            if os.path.exists(p_exp):
+                return RiskLevel.SENSITIVE, "Overwriting an existing file requires user confirmation.", p_raw
+            return RiskLevel.REVERSIBLE, "Creating a new file.", p_raw
 
         if tool_name == "file_move":
-            dst = str(args.get("dst", ""))
-            if os.path.exists(dst):
-                return RiskLevel.SENSITIVE, "Moving onto an existing destination (overwrite) requires confirmation.", dst
-            return RiskLevel.REVERSIBLE, "Moving file.", f"{args.get('src', '')} -> {dst}"
+            src_raw = str(args.get("src", ""))
+            dst_raw = str(args.get("dst", ""))
+            dst_exp = _expand_local_path(dst_raw)
+            if _is_sensitive_path(src_raw) or _is_sensitive_path(dst_raw):
+                return RiskLevel.SENSITIVE, "Moving a sensitive credential or config file requires confirmation.", f"{src_raw} -> {dst_raw}"
+            if os.path.exists(dst_exp):
+                return RiskLevel.SENSITIVE, "Moving onto an existing destination (overwrite) requires confirmation.", dst_raw
+            return RiskLevel.REVERSIBLE, "Moving file.", f"{src_raw} -> {dst_raw}"
 
         if tool_name == "clipboard":
             act = str(args.get("action", "get"))
@@ -366,7 +423,11 @@ class SafetyGate:
                     redacted_args=redacted,
                 )
             cid = f"cfm_{secrets.token_hex(12)}"
+            now_mono = time.monotonic()
             with self._lock:
+                expired = [k for k, v in self._pending.items() if now_mono - v.created_at > 300.0]
+                for k in expired:
+                    self._pending.pop(k, None)
                 self._pending[cid] = PendingConfirmation(
                     confirmation_id=cid,
                     task_id=task_id,
@@ -375,7 +436,7 @@ class SafetyGate:
                     target=redact_secrets(target),
                     reason=reason,
                     redacted_args=redacted,
-                    created_at=time.monotonic(),
+                    created_at=now_mono,
                 )
             return SafetyDecision(
                 allowed=False,

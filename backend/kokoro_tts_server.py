@@ -21,16 +21,20 @@ import ctypes
 import io
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import queue
 import re
 import sys
 import threading
 import time
+import urllib.request
 import wave
 from collections import OrderedDict
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse
 
 # Force CPUExecutionProvider before importing onnxruntime / kokoro_onnx to avoid
 # Intel DirectML ConvTranspose failure (80070057).
@@ -80,17 +84,23 @@ def read_configured_voice_and_speed() -> tuple[str, float]:
     return voice, speed
 
 LOG_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Nue App" / "logs"
-LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_FILE = LOG_DIR / "tts_server.log"
+
+_log_handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
+try:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    _log_handlers.insert(
+        0,
+        RotatingFileHandler(LOG_FILE, maxBytes=1_000_000, backupCount=2, encoding="utf-8"),
+    )
+except OSError:
+    pass
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [kokoro_tts] %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
-    handlers=[
-        logging.FileHandler(LOG_FILE, encoding="utf-8"),
-        logging.StreamHandler(sys.stderr),
-    ],
+    handlers=_log_handlers,
 )
 log = logging.getLogger("kokoro_tts")
 
@@ -256,6 +266,7 @@ class KokoroService:
         self._synth_lock = threading.Lock()
         self._play_lock = threading.Lock()
         self._model_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
         self._generation = 0
         self._cancel_event = threading.Event()
         self._cache: OrderedDict[tuple[str, str, float], bytes] = OrderedDict()
@@ -464,7 +475,8 @@ class KokoroService:
                 if self._kokoro is not None and (time.monotonic() - self._last_used) >= self.IDLE_UNLOAD_SECONDS:
                     if not self._synth_lock.locked():
                         self._kokoro = None
-                        self._cache.clear()
+                        with self._cache_lock:
+                            self._cache.clear()
                         log.info("Kokoro-82M unloaded after idle timeout to free RAM")
                         self._trim_os_memory()
 
@@ -676,9 +688,11 @@ class KokoroService:
             return encode_wav(np.zeros(2400, dtype=np.float32))
 
         cache_key = (" ".join(chunks), resolved_voice, round(spd, 2))
-        cached = self._cache.get(cache_key)
+        with self._cache_lock:
+            cached = self._cache.get(cache_key)
+            if cached is not None:
+                self._cache.move_to_end(cache_key)
         if cached is not None:
-            self._cache.move_to_end(cache_key)
             log.info("cache hit (%d chars, %d bytes)", len(cache_key[0]), len(cached))
             return cached
 
@@ -707,31 +721,99 @@ class KokoroService:
             spd,
             self.precision,
         )
-        self._cache[cache_key] = wav
-        while len(self._cache) > MAX_CACHE_ITEMS:
-            self._cache.popitem(last=False)
+        with self._cache_lock:
+            self._cache[cache_key] = wav
+            while len(self._cache) > MAX_CACHE_ITEMS:
+                self._cache.popitem(last=False)
         return wav
 
 
 SERVICE: KokoroService | None = None
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_loopback_host(host_header: str) -> bool:
+    if not host_header:
+        return True
+    raw = host_header.strip()
+    try:
+        parsed = urlparse(f"http://{raw}")
+        hostname = (parsed.hostname or "").lower()
+        return hostname in _LOOPBACK_HOSTS
+    except Exception:
+        return False
+
+
+def _is_allowed_origin(origin_header: str) -> bool:
+    if not origin_header:
+        return True
+    raw = origin_header.strip()
+    if raw.lower() == "null":
+        return False
+    try:
+        parsed = urlparse(raw)
+        if parsed.scheme not in ("http", "https"):
+            return False
+        hostname = (parsed.hostname or "").lower()
+        return hostname in _LOOPBACK_HOSTS
+    except Exception:
+        return False
+
+
+def _probe_existing_health(host: str, port: int, timeout: float = 0.6) -> bool:
+    """Probe loopback /health directly (bypassing HTTP_PROXY) to detect an already-running instance."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://{host}:{port}/health", timeout=timeout) as resp:
+            if resp.status != 200:
+                return False
+            data = json.loads(resp.read(4096).decode("utf-8", errors="replace"))
+            return isinstance(data, dict) and data.get("status") == "ok"
+    except Exception:
+        return False
+
+
+class _ReuseThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
 
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         return
 
+    def _validate_loopback_headers(self) -> bool:
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin", "")
+        if not _is_loopback_host(host) or not _is_allowed_origin(origin):
+            self._send(403, "application/json", b'{"error":"forbidden origin or host"}')
+            return False
+        return True
+
     def _send(self, status: int, ctype: str, body: bytes) -> None:
+        # Coalesce status line, headers, and body into a SINGLE sendall() write.
+        # On Windows 11 Build 26100/26200/26300 with BBR2 + loopbacklargemtu, a 2-write
+        # (headers then body) passive loopback send collapses cwnd to 0 and stalls forever.
         try:
-            self.send_response(status)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(body)
-        except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError):
+            try:
+                phrase = HTTPStatus(status).phrase
+            except ValueError:
+                phrase = "OK"
+            head = (
+                f"HTTP/1.1 {status} {phrase}\r\n"
+                f"Content-Type: {ctype}\r\n"
+                f"Content-Length: {len(body)}\r\n"
+                f"Connection: close\r\n"
+                f"\r\n"
+            ).encode("ascii")
+            self.connection.sendall(head + body)
+        except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError, OSError):
             pass
 
     def do_GET(self) -> None:
+        if not self._validate_loopback_headers():
+            return
         if self.path.startswith("/health"):
             payload = json.dumps({
                 "status": "ok",
@@ -745,6 +827,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, "application/json", b'{"error":"not found"}')
 
     def do_POST(self) -> None:
+        if not self._validate_loopback_headers():
+            return
         assert SERVICE is not None
         if self.path.startswith("/stop"):
             SERVICE.stop_speaking()
@@ -794,15 +878,24 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, "audio/wav", wav)
         except Exception as exc:
             log.error("tts error: %s", exc)
-            self._send(500, "application/json", json.dumps({"error": str(exc)}).encode())
+            self._send(500, "application/json", b'{"error":"tts synthesis failed"}')
 
 
 def main() -> None:
     global SERVICE
+    if _probe_existing_health(HOST, PORT):
+        log.info("TTS server already healthy on http://%s:%d — reusing existing instance", HOST, PORT)
+        return
+    try:
+        server = _ReuseThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError as exc:
+        if _probe_existing_health(HOST, PORT):
+            log.info("TTS server already healthy on http://%s:%d — reusing existing instance", HOST, PORT)
+            return
+        log.error("Failed to bind TTS server on http://%s:%d: %s", HOST, PORT, exc)
+        raise SystemExit(1) from exc
     log.info("starting kokoro_tts_server on http://%s:%d", HOST, PORT)
     SERVICE = KokoroService()
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
-    server.daemon_threads = True
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -51,6 +51,77 @@ if ($fsCheck) {
     }
 }
 
+# ── 0b. Windows loopback TCP health check (2-write cwnd=0 regression guard) ──
+# Windows 11 Build 26100/26200/26300 with BBR2 + loopbacklargemtu=enabled can
+# collapse cwnd to 0 after the first small send on passive loopback TCP sockets,
+# causing local HTTP engines (such as Nue's embedded engine on port 7860) to stall
+# on health checks and report a misleading "port in use" error.
+function Test-WindowsLoopbackTwoWrite {
+    $listener = $null
+    $client = $null
+    $server = $null
+    try {
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+        $acceptTask = $listener.AcceptTcpClientAsync()
+        $client = [System.Net.Sockets.TcpClient]::new()
+        $client.ReceiveTimeout = 1500
+        $client.SendTimeout = 1500
+        $client.Connect([System.Net.IPAddress]::Loopback, $port)
+        if (-not $acceptTask.Wait(1500)) { return $false }
+        $server = $acceptTask.Result
+        $server.NoDelay = $true
+        $client.NoDelay = $true
+        $sStream = $server.GetStream()
+        $cStream = $client.GetStream()
+        $p1 = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 4`r`n`r`n")
+        $p2 = [System.Text.Encoding]::ASCII.GetBytes("PING")
+        $sStream.Write($p1, 0, $p1.Length)
+        $sStream.Flush()
+        Start-Sleep -Milliseconds 15
+        $sStream.Write($p2, 0, $p2.Length)
+        $sStream.Flush()
+        $expected = $p1.Length + $p2.Length
+        $buf = New-Object byte[] ($expected + 16)
+        $got = 0
+        while ($got -lt $expected) {
+            $n = $cStream.Read($buf, $got, $expected - $got)
+            if ($n -le 0) { break }
+            $got += $n
+        }
+        return ($got -eq $expected)
+    } catch {
+        return $false
+    } finally {
+        if ($server) { try { $server.Close() } catch {} }
+        if ($client) { try { $client.Close() } catch {} }
+        if ($listener) { try { $listener.Stop() } catch {} }
+    }
+}
+
+Step "Checking Windows loopback TCP health"
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (Test-WindowsLoopbackTwoWrite) {
+    Good "Windows loopback TCP multi-write transport is healthy"
+} else {
+    Warn "Detected Windows loopback TCP stall (BBR2 + loopbacklargemtu cwnd=0 bug)"
+    if (-not $VerifyOnly -and $isAdmin) {
+        netsh int ipv4 set global loopbacklargemtu=disable | Out-Null
+        netsh int ipv6 set global loopbacklargemtu=disable | Out-Null
+        if (Test-WindowsLoopbackTwoWrite) {
+            Good "Repaired Windows loopback TCP (disabled loopbacklargemtu for IPv4 & IPv6)"
+        } else {
+            Bad "Loopback TCP still stalled after disabling loopbacklargemtu; run Set-NetTCPSetting -SettingName * -CongestionProvider CUBIC as Administrator"
+        }
+    } else {
+        Warn "Nue local engine (port 7860) will stall until loopbacklargemtu is disabled."
+        Warn "Run these two commands ONCE in an Administrator PowerShell / Command Prompt:"
+        Warn "  netsh int ipv4 set global loopbacklargemtu=disable"
+        Warn "  netsh int ipv6 set global loopbacklargemtu=disable"
+    }
+}
+
 # ── 1. check the runtime assets ───────────────────────────────────────────
 Step "Checking the installed files"
 
@@ -78,7 +149,7 @@ if ($hasNue) {
         @{ p = "Nue\runtime\models\silero_vad.onnx";                       what = "Silero VAD model" },
         @{ p = "Nue\runtime\models\llm\Nue-Vision-0.8B.gguf";          what = "Nue offline vision/agent model" },
         @{ p = "Nue\runtime\models\llm-vision\Nue-Vision-0.8B-mmproj.gguf"; what = "Nue vision projector" },
-        @{ p = "Nue\runtime\speech\kokoro\kokoro-v1.0.onnx";               what = "Kokoro-82M FP32 offline TTS" }
+        @{ p = "Nue\runtime\speech\kokoro\kokoro-v1.0.onnx";               what = "offline neural TTS engine" }
     )
 }
 
@@ -110,10 +181,30 @@ if (-not $VerifyOnly -and $hasNue) {
         # Windows default on a new machine.
         $text = ($text -split "`r?`n" |
                  Where-Object { $_ -notmatch "^NEXUS_AUDIO_DEVICE=" }) -join "`r`n"
-        Set-Content -Path $cfgFile -Value $text -Encoding UTF8
+        [System.IO.File]::WriteAllText($cfgFile, $text, (New-Object System.Text.UTF8Encoding($false)))
         [Environment]::SetEnvironmentVariable("NEXUS_DISCORD_URL", "none", "User")
         Good "wrote $cfgFile"
         Say "        Brain server      = $(Join-Path $root 'backend\nue_engine.exe')"
+    }
+
+    # Strip UTF-8 BOM from sites.json if present so Python json.load never fails
+    $sitesFile = Join-Path $cfgDir "sites.json"
+    if (Test-Path $sitesFile) {
+        try {
+            $rawBytes = [System.IO.File]::ReadAllBytes($sitesFile)
+            if ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) {
+                $cleanText = [System.Text.Encoding]::UTF8.GetString($rawBytes, 3, $rawBytes.Length - 3)
+                [System.IO.File]::WriteAllText($sitesFile, $cleanText, (New-Object System.Text.UTF8Encoding($false)))
+                Good "removed UTF-8 BOM from $sitesFile"
+            }
+        } catch {}
+    }
+
+    # Ensure bundled Python runtime is readable by standard users (fixes PermissionError on numpy\__init__.py)
+    $pyRuntime = Join-Path $root "Nue\runtime\python"
+    if ((Test-Path $pyRuntime) -and $isAdmin) {
+        icacls $pyRuntime /grant "*S-1-5-32-545:(OI)(CI)RX" /T /C /Q | Out-Null
+        Good "verified standard-user read/execute ACLs on Nue\runtime\python"
     }
 
     $guardFile = Join-Path (Join-Path $env:LOCALAPPDATA "Nue App") "startup-guard.json"

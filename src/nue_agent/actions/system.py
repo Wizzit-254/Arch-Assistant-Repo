@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import html
+import ipaddress
 import re
+import socket
 import subprocess
+import urllib.error
 import urllib.parse
 import urllib.request
 import winreg
@@ -112,15 +115,60 @@ def run_powershell_action(
         return {"ok": False, "verified": False, "error": str(exc)}
 
 
+_MAX_SEARCH_BODY_BYTES = 512 * 1024
+
+
+def _is_public_https_url(url: str) -> bool:
+    """Allow only public HTTPS URLs (blocks SSRF redirects to loopback/private/link-local hosts)."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:
+        return False
+    if (parsed.scheme or "").lower() != "https":
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_global and not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved)
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        sockaddr = info[4]
+        try:
+            ip = ipaddress.ip_address(sockaddr[0])
+            if not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+                return False
+        except ValueError:
+            return False
+    return True
+
+
+class _SafePublicHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        if not _is_public_https_url(resolved):
+            raise urllib.error.URLError(f"Blocked unsafe redirect target: {resolved}")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 def web_search_action(*, query: str, max_results: int = 5, offline_mode: bool = False) -> Dict[str, Any]:
     if offline_mode:
         return {"ok": False, "verified": False, "error": "offline_zero_egress_blocked"}
     q = urllib.parse.quote_plus(query.strip())
     url = f"https://html.duckduckgo.com/html/?q={q}"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+    opener = urllib.request.build_opener(_SafePublicHttpsRedirectHandler)
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
+        with opener.open(req, timeout=10) as resp:
+            body = resp.read(_MAX_SEARCH_BODY_BYTES).decode("utf-8", errors="replace")
         results: List[Dict[str, str]] = []
         for m in re.finditer(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', body, re.S):
             href = html.unescape(m.group(1))

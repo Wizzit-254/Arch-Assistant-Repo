@@ -204,7 +204,12 @@ class MacOSPlatformAdapter(PlatformAdapter):
         match = match_app_entry(query, apps)
         if match is None:
             return ActionResult(ok=False, code="APP_NOT_FOUND", message=f"No app matched '{query}'.")
-        safe_name = match.name.replace('"', '\\"')
+        safe_name = (
+            match.name.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\r", " ")
+            .replace("\n", " ")
+        )
         rc, _, err = _run_cmd(["osascript", "-e", f'tell application "{safe_name}" to activate'])
         if rc != 0:
             return ActionResult(ok=False, code="SWITCH_FAILED", message=err or "Could not activate app.")

@@ -11,14 +11,24 @@ from typing import Any, Dict, List
 from nue_agent.safety.gate import send_to_recycle_bin, wrap_untrusted_data
 
 
-def file_search_action(*, root: str, pattern: str, max_results: int = 50) -> Dict[str, Any]:
+def file_search_action(
+    *, root: str, pattern: str, max_results: int = 50, max_dirs: int = 5000
+) -> Dict[str, Any]:
     root_path = Path(os.path.expandvars(os.path.expanduser(root)))
     if not root_path.is_dir():
         return {"ok": False, "verified": False, "error": f"Directory not found: {root_path}"}
     matches: List[str] = []
     pat_low = pattern.lower()
     cap = max(1, min(200, int(max_results)))
-    for dirpath, _dirnames, filenames in os.walk(root_path):
+    dir_cap = max(1, int(max_dirs))
+    visited_dirs = 0
+    truncated = False
+    for dirpath, dirnames, filenames in os.walk(root_path, onerror=lambda _err: None):
+        visited_dirs += 1
+        if visited_dirs > dir_cap:
+            dirnames.clear()
+            truncated = True
+            break
         for fn in filenames:
             if fnmatch.fnmatch(fn.lower(), pat_low) or pat_low in fn.lower():
                 matches.append(os.path.join(dirpath, fn))
@@ -26,7 +36,7 @@ def file_search_action(*, root: str, pattern: str, max_results: int = 50) -> Dic
                     break
         if len(matches) >= cap:
             break
-    return {"ok": True, "verified": True, "count": len(matches), "matches": matches}
+    return {"ok": True, "verified": True, "count": len(matches), "matches": matches, "truncated": truncated}
 
 
 def file_read_action(*, path: str, max_bytes: int = 65536) -> Dict[str, Any]:
@@ -34,7 +44,8 @@ def file_read_action(*, path: str, max_bytes: int = 65536) -> Dict[str, Any]:
     if not p.is_file():
         return {"ok": False, "verified": False, "error": f"File not found: {p}"}
     cap = max(1, min(524288, int(max_bytes)))
-    raw = p.read_bytes()[:cap]
+    with p.open("rb") as fh:
+        raw = fh.read(cap)
     text = raw.decode("utf-8", errors="replace")
     return {
         "ok": True,

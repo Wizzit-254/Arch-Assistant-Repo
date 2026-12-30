@@ -629,9 +629,13 @@ class WindowsPlatformAdapter(PlatformAdapter):
             / "Programs",
         ]
         for sdir in start_dirs:
-            if not sdir.is_dir():
+            try:
+                if not sdir.is_dir():
+                    continue
+                lnks = list(sdir.rglob("*.lnk"))
+            except OSError:
                 continue
-            for lnk in sdir.rglob("*.lnk"):
+            for lnk in lnks:
                 name = lnk.stem.strip()
                 low = name.lower()
                 if not name or any(skip in low for skip in ("uninstall", "readme", "help", "manual")):
@@ -880,7 +884,9 @@ class WindowsPlatformAdapter(PlatformAdapter):
             assert_egress_allowed(url, offline_only=offline_only)
             import requests
 
-            resp = requests.get(url, timeout=0.35)
+            with requests.Session() as sess:
+                sess.trust_env = False
+                resp = sess.get(url, timeout=0.35)
             if resp.status_code == 200:
                 data = resp.json()
                 track = data.get("track") or data.get("title") or ""

@@ -7,8 +7,10 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import socket
 import subprocess
 import threading
 import time
@@ -68,6 +70,21 @@ def resolve_offline_model_files(repo_root: Optional[Path] = None) -> tuple[Path,
     raise FileNotFoundError("Offline llama.cpp runtime (nue_vision.exe) or GGUF model not found")
 
 
+def _is_loopback_port_free(port: int) -> bool:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", int(port)))
+            return True
+    except OSError:
+        return False
+
+
+def _pick_free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
 class LocalLlamaModel(ModelBackend):
     name = "local_llama"
 
@@ -87,7 +104,8 @@ class LocalLlamaModel(ModelBackend):
         self.supports_tools = True
         self._proc: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
-        self._client = httpx.Client(timeout=httpx.Timeout(120.0, connect=5.0))
+        self._client = httpx.Client(trust_env=False, timeout=httpx.Timeout(120.0, connect=5.0))
+        atexit.register(self.close)
 
     def inspect_capabilities(self) -> LocalModelCapabilities:
         size_mb = round(self.model_path.stat().st_size / (1024 * 1024), 1)
@@ -119,6 +137,8 @@ class LocalLlamaModel(ModelBackend):
             if self._is_healthy():
                 return True
             if self._proc is None or self._proc.poll() is not None:
+                if not _is_loopback_port_free(self.port):
+                    self.port = _pick_free_loopback_port()
                 args = [
                     str(self.vision_exe),
                     "-m", str(self.model_path),
@@ -147,6 +167,8 @@ class LocalLlamaModel(ModelBackend):
         while time.monotonic() < deadline:
             if self._is_healthy():
                 return True
+            if self._proc is not None and self._proc.poll() is not None:
+                return False
             time.sleep(0.2)
         return False
 

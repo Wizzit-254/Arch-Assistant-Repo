@@ -8,6 +8,7 @@ import ctypes
 import difflib
 import json
 import os
+import shutil
 import subprocess
 import time
 from ctypes import wintypes
@@ -62,9 +63,13 @@ class AppCatalog:
             Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
         ]
         for root in start_dirs:
-            if not root.is_dir():
+            try:
+                if not root.is_dir():
+                    continue
+                lnks = list(root.rglob("*.lnk"))
+            except OSError:
                 continue
-            for p in root.rglob("*.lnk"):
+            for p in lnks:
                 stem = p.stem.strip()
                 if not stem or stem.lower().startswith("uninstall"):
                     continue
@@ -237,22 +242,77 @@ def focus_window_action(
     }
 
 
+_BLOCKED_DIRECT_EXTS = frozenset({
+    ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".vbs", ".vbe", ".js", ".jse",
+    ".wsf", ".wsh", ".hta", ".msi", ".msp", ".scr", ".pif", ".reg", ".com", ".cpl",
+})
+
+
+def _resolve_safe_direct_exe(query: str) -> Optional[str]:
+    """Resolve an uncatalogued app_name strictly to a safe local .exe (blocks UNC/scripts/arbitrary URIs)."""
+    raw = (query or "").strip().strip('"').strip("'")
+    if not raw or raw.startswith("\\\\") or raw.startswith("//") or ".." in raw:
+        return None
+    if any(ch in raw for ch in ("\r", "\n", "\x00")):
+        return None
+    low = raw.lower()
+    if low == "ms-settings:":
+        return raw
+    # Reject arbitrary URI schemes (e.g. file:, javascript:, http:, ms-msdt:)
+    if ":" in raw and not (len(raw) >= 3 and raw[1] == ":" and raw[2] in ("\\", "/")):
+        return None
+    ext = Path(raw).suffix.lower()
+    if ext in _BLOCKED_DIRECT_EXTS:
+        return None
+    if os.path.isabs(raw):
+        p = Path(raw)
+        if ext == ".exe" and p.is_file():
+            return str(p)
+        return None
+    # Bare executable name: only allow resolving a real .exe on PATH
+    if "\\" in raw or "/" in raw:
+        return None
+    cand = raw if ext == ".exe" else (f"{raw}.exe" if not ext else "")
+    if not cand:
+        return None
+    resolved = shutil.which(cand)
+    if resolved and Path(resolved).suffix.lower() == ".exe":
+        return resolved
+    return None
+
+
 def open_app_action(catalog: AppCatalog, app_name: str, args: Optional[List[str]] = None) -> Dict[str, Any]:
     # 1. If already open, check fuzzy match on existing windows only when no explicit args
     q = app_name.strip()
     match = catalog.find_best(q)
-    target = match[0].launch_target if match else q
-    matched_name = match[0].name if match else q
-    kind = match[0].kind if match else "direct"
-    score = match[1] if match else 0.0
+    if match is not None:
+        target = match[0].launch_target
+        matched_name = match[0].name
+        kind = match[0].kind
+        score = match[1]
+    else:
+        safe_exe = _resolve_safe_direct_exe(q)
+        if not safe_exe:
+            return {
+                "ok": False,
+                "verified": False,
+                "error": f"app_not_found_or_blocked: '{q}' is not an indexed app or allowlisted executable",
+                "matched_app": q,
+            }
+        target = safe_exe
+        matched_name = Path(safe_exe).stem if safe_exe != "ms-settings:" else "Settings"
+        kind = "exe"
+        score = 0.0
 
     before_hwnds = {w["hwnd"] for w in list_visible_windows()}
 
     try:
-        if args and kind == "exe":
-            subprocess.Popen([target, *args])
-        elif target.startswith("shell:") or target.endswith(":") or kind == "lnk":
+        if target.startswith("shell:") or target.endswith(":") or kind == "lnk":
             os.startfile(target)  # type: ignore[attr-defined]
+        elif args:
+            subprocess.Popen([target, *args])
+        elif kind == "exe":
+            subprocess.Popen([target])
         else:
             os.startfile(target)  # type: ignore[attr-defined]
     except Exception as exc:

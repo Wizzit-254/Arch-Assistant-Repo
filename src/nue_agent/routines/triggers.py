@@ -29,7 +29,7 @@ class TriggerManager:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_schedule_run: Dict[str, float] = {}
-        self._seen_procs: Set[str] = self._snapshot_processes()
+        self._seen_procs: Optional[Set[str]] = None
         self._seen_files: Dict[str, Set[str]] = {}
 
     @staticmethod
@@ -75,18 +75,24 @@ class TriggerManager:
                 self.on_fire(r, {"trigger": "schedule"})
                 fired.append(r)
 
-        # Trigger type 3: app_launch
-        cur_procs = self._snapshot_processes()
-        newly_launched = cur_procs - self._seen_procs
-        self._seen_procs = cur_procs
-        if newly_launched:
-            for r in routines:
-                if r.get("trigger_type") != "app_launch":
-                    continue
-                target_proc = str((r.get("trigger_config") or {}).get("process", "")).strip().lower()
-                if target_proc and any(target_proc in p for p in newly_launched):
-                    self.on_fire(r, {"process": target_proc})
-                    fired.append(r)
+        # Trigger type 3: app_launch (only enumerate processes when at least one app_launch routine is active)
+        app_routines = [r for r in routines if r.get("trigger_type") == "app_launch"]
+        if app_routines:
+            cur_procs = self._snapshot_processes()
+            if self._seen_procs is None:
+                self._seen_procs = cur_procs
+                newly_launched: Set[str] = set()
+            else:
+                newly_launched = cur_procs - self._seen_procs
+                self._seen_procs = cur_procs
+            if newly_launched:
+                for r in app_routines:
+                    target_proc = str((r.get("trigger_config") or {}).get("process", "")).strip().lower()
+                    if target_proc and any(target_proc in p for p in newly_launched):
+                        self.on_fire(r, {"process": target_proc})
+                        fired.append(r)
+        else:
+            self._seen_procs = None
 
         # Trigger type 4: new_file
         for r in routines:

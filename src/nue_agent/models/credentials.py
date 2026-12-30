@@ -82,9 +82,12 @@ def _read_legacy_dpapi_key() -> Optional[str]:
     sec_dir = Path(base) / "Nue App" / "secure"
     for fn in ("online.bin", "the online provider.bin"):
         p = sec_dir / fn
-        if not p.is_file():
+        try:
+            if not p.is_file():
+                continue
+            raw = p.read_bytes()
+        except OSError:
             continue
-        raw = p.read_bytes()
         if not raw:
             continue
         try:

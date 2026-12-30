@@ -8,20 +8,55 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 import httpx
 import websocket
 
 from nue_agent.safety.gate import wrap_untrusted_data
+
+_ALLOWED_NAV_SCHEMES = frozenset({"http", "https", "file"})
+
+
+def _validate_navigate_url(url: str) -> Optional[str]:
+    raw = str(url or "").strip()
+    if not raw:
+        return "empty_url"
+    if raw.lower() == "about:blank":
+        return None
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return "invalid_url"
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in _ALLOWED_NAV_SCHEMES:
+        return f"blocked_url_scheme:{scheme or 'missing'}"
+    return None
+
+
+def _is_port_free(port: int) -> bool:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", int(port)))
+            return True
+    except OSError:
+        return False
+
+
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 
 
 def _find_chromium_exe() -> Optional[str]:
@@ -50,6 +85,7 @@ class CdpBrowserController:
         self._msg_id = 0
         self._dom_map: Dict[str, str] = {}  # short ID ("b1", "b2") -> CSS selector
         self._using_logged_in_profile = False
+        atexit.register(self.close)
 
     def _cdp_list_targets(self) -> List[Dict[str, Any]]:
         try:
@@ -71,6 +107,8 @@ class CdpBrowserController:
             exe = _find_chromium_exe()
             if not exe:
                 raise RuntimeError("No Chromium/Chrome/Edge executable found for CDP")
+            if not _is_port_free(self.debug_port):
+                self.debug_port = _pick_free_port()
             if use_logged_in_profile:
                 self._using_logged_in_profile = True
                 user_data = str(Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "User Data")
@@ -84,8 +122,8 @@ class CdpBrowserController:
                 user_data = self._profile_dir
             args = [
                 exe,
+                "--remote-debugging-address=127.0.0.1",
                 f"--remote-debugging-port={self.debug_port}",
-                "--remote-allow-origins=*",
                 f"--user-data-dir={user_data}",
                 "--no-first-run",
                 "--no-default-browser-check",
@@ -100,12 +138,18 @@ class CdpBrowserController:
                 targets = self._cdp_list_targets()
                 if any(t.get("type") == "page" and t.get("webSocketDebuggerUrl") for t in targets):
                     break
+                if self._proc.poll() is not None:
+                    break
                 time.sleep(0.25)
 
         page = next((t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")), None)
         if not page:
             return False
-        self._ws = websocket.create_connection(page["webSocketDebuggerUrl"], timeout=10.0)
+        self._ws = websocket.create_connection(
+            page["webSocketDebuggerUrl"],
+            timeout=10.0,
+            suppress_origin=True,
+        )
         self._send_cdp("Page.enable")
         self._send_cdp("Runtime.enable")
         return True
@@ -129,6 +173,9 @@ class CdpBrowserController:
         return val.get("value")
 
     def navigate(self, url: str, *, use_logged_in_profile: bool = False) -> Dict[str, Any]:
+        err = _validate_navigate_url(url)
+        if err:
+            return {"ok": False, "verified": False, "error": err}
         if not self.ensure_connected(use_logged_in_profile=use_logged_in_profile):
             return {"ok": False, "verified": False, "error": "cdp_connect_failed"}
         self._send_cdp("Page.navigate", {"url": url})

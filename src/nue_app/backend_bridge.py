@@ -20,6 +20,7 @@ import ctypes.wintypes
 import json
 import os
 import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -33,6 +34,30 @@ from .config import RuntimePaths, assert_egress_allowed, resolve_runtime_paths
 ARCH_OLLAMA_URL = "http://127.0.0.1:11435"
 LOCAL_VISION_PORT = 9338
 LOCAL_VISION_URL = f"http://127.0.0.1:{LOCAL_VISION_PORT}"
+
+
+def _make_loopback_session():
+    """Return a requests.Session that never routes 127.0.0.1 through HTTP_PROXY."""
+    import requests
+
+    sess = requests.Session()
+    sess.trust_env = False
+    return sess
+
+
+def _is_loopback_port_free(port: int) -> bool:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", int(port)))
+            return True
+    except OSError:
+        return False
+
+
+def _pick_free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 
 
 class _DATA_BLOB(ctypes.Structure):
@@ -92,11 +117,12 @@ def read_dpapi_session_token() -> Optional[str]:
         return None
 
 
-class LocalCanto-FennecSupervisor:
+class LocalVisionSupervisor:
     """Silently manages the pre-installed `Nue-Vision-0.8B` local server (`nue_vision.exe`).
 
-    Runs strictly on loopback `127.0.0.1:9338` with bounded CPU threads so an 8 GB / i3
-    laptop stays lag-free, and automatically terminates cleanly when Nue exits.
+    Runs strictly on loopback `127.0.0.1` (default port 9338 with automatic free-port
+    fallback on conflict) with bounded CPU threads so an 8 GB / i3 laptop stays lag-free,
+    and automatically terminates cleanly when Nue exits.
     """
 
     def __init__(self, paths: RuntimePaths, port: int = LOCAL_VISION_PORT) -> None:
@@ -107,7 +133,13 @@ class LocalCanto-FennecSupervisor:
         self._proc: Optional[subprocess.Popen] = None
         self._last_error: str = ""
         self._vision_enabled: bool = False
+        self._session = None
         atexit.register(self.shutdown)
+
+    def _http(self):
+        if self._session is None:
+            self._session = _make_loopback_session()
+        return self._session
 
     @property
     def model_available(self) -> bool:
@@ -122,12 +154,10 @@ class LocalCanto-FennecSupervisor:
         return self._last_error
 
     def is_healthy(self, timeout: float = 0.5) -> bool:
-        import requests
-
         url = f"{self.base_url}/health"
         try:
             assert_egress_allowed(url, offline_only=True)
-            resp = requests.get(url, timeout=timeout)
+            resp = self._http().get(url, timeout=timeout)
             return resp.status_code == 200
         except Exception:
             return False
@@ -144,6 +174,9 @@ class LocalCanto-FennecSupervisor:
                 return True
 
             if self._proc is None or self._proc.poll() is not None:
+                if not _is_loopback_port_free(self.port):
+                    self.port = _pick_free_loopback_port()
+                    self.base_url = f"http://127.0.0.1:{self.port}"
                 exe = self.paths.nue_vision_exe
                 model = self.paths.vision_model_path
                 mmproj = self.paths.vision_mmproj_path
@@ -230,13 +263,19 @@ class EngineBridge:
         self.paths = paths or resolve_runtime_paths()
         self.engine_url = engine_url.rstrip("/")
         self.brain_url = brain_url.rstrip("/")
-        self.local_vision = LocalCanto-FennecSupervisor(self.paths)
+        self.local_vision = LocalVisionSupervisor(self.paths)
         self._lock = threading.RLock()
         self._spawned_proc: Optional[subprocess.Popen] = None
         self._spawned_token: Optional[str] = None
         self._last_mode_label: str = "Connecting..."
         self._last_online_reachable: Optional[bool] = None
+        self._session = None
         atexit.register(self.shutdown)
+
+    def _http(self):
+        if self._session is None:
+            self._session = _make_loopback_session()
+        return self._session
 
     @property
     def mode_label(self) -> str:
@@ -260,12 +299,10 @@ class EngineBridge:
         return headers
 
     def is_engine_healthy(self, timeout: float = 0.6) -> bool:
-        import requests
-
         url = f"{self.engine_url}/api/health"
         try:
             assert_egress_allowed(url, offline_only=True)
-            resp = requests.get(url, timeout=timeout)
+            resp = self._http().get(url, timeout=timeout)
             return resp.status_code == 200
         except Exception:
             return False
@@ -318,6 +355,8 @@ class EngineBridge:
         while time.monotonic() < deadline:
             if self.is_engine_healthy(timeout=0.5):
                 return True
+            if self._spawned_proc is not None and self._spawned_proc.poll() is not None:
+                return False
             time.sleep(0.2)
         return False
 
@@ -326,8 +365,6 @@ class EngineBridge:
 
     def refresh_status(self, offline_only: bool) -> str:
         """Determine live Online (Kilo) vs Pre-installed Local (Nue-Vision-0.8B) status."""
-        import requests
-
         if offline_only:
             self._last_online_reachable = False
             q_ready = self.local_vision.is_healthy(timeout=0.35) or self.local_vision.model_available
@@ -338,7 +375,7 @@ class EngineBridge:
             try:
                 url = f"{self.engine_url}/api/config"
                 assert_egress_allowed(url, offline_only=offline_only)
-                resp = requests.get(url, headers=self._auth_headers(), timeout=1.0)
+                resp = self._http().get(url, headers=self._auth_headers(), timeout=1.0)
                 if resp.status_code == 200:
                     cfg = resp.json()
                     online = bool(cfg.get("online"))
@@ -380,8 +417,6 @@ class EngineBridge:
         cancel_event: Optional[threading.Event] = None,
         on_text_chunk: Optional[Callable[[str], None]] = None,
     ) -> Optional[dict[str, Any]]:
-        import requests
-
         if not self.local_vision.ensure_running(wait_seconds=12.0):
             return None
         if cancel_event is not None and cancel_event.is_set():
@@ -401,7 +436,7 @@ class EngineBridge:
                 clean_msgs.append({"role": role, "content": content})
 
         try:
-            resp = requests.post(
+            resp = self._http().post(
                 url,
                 json={
                     "model": "nue-vision-0.8b",
@@ -445,10 +480,11 @@ class EngineBridge:
     ) -> dict[str, Any]:
         """Run multimodal screen understanding via Online Kilo (when online) or pre-installed
         local Nue-Vision-0.8B vision (`mmproj`) offline."""
+        mime = "image/png" if image_png_bytes.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg"
         b64 = base64.b64encode(image_png_bytes).decode("ascii")
         user_content: list[dict[str, Any]] = [
             {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
         ]
         msgs: list[dict[str, Any]] = []
         if system_prompt:
@@ -489,8 +525,6 @@ class EngineBridge:
         """Run a chat completion via Online Kilo (`nue_engine`) when online, or directly via
         the pre-installed local `Nue-Vision-0.8B` model (`127.0.0.1:9338`) when offline.
         """
-        import requests
-
         # 0. Strict Offline-Only mode -> prefer pre-installed local Nue-Vision-0.8B immediately!
         if offline_only and self.local_vision.model_available:
             q_res = self._call_local_vision(
@@ -521,7 +555,7 @@ class EngineBridge:
                 payload["tool_choice"] = "auto"
 
             try:
-                resp = requests.post(
+                resp = self._http().post(
                     openai_url,
                     headers=headers,
                     json=payload,
@@ -559,7 +593,7 @@ class EngineBridge:
             engine_chat_url = f"{self.engine_url}/api/chat"
             assert_egress_allowed(engine_chat_url, offline_only=offline_only)
             try:
-                resp = requests.post(
+                resp = self._http().post(
                     engine_chat_url,
                     headers=self._auth_headers(),
                     json={
@@ -612,7 +646,7 @@ class EngineBridge:
             chat_url = f"{base_url}/api/chat"
             assert_egress_allowed(chat_url, offline_only=offline_only)
             try:
-                resp = requests.post(
+                resp = self._http().post(
                     chat_url,
                     json={
                         "model": model_name,
@@ -649,12 +683,10 @@ class EngineBridge:
         }
 
     def _pick_ollama_model(self, base_url: str, offline_only: bool) -> Optional[str]:
-        import requests
-
         tags_url = f"{base_url}/api/tags"
         try:
             assert_egress_allowed(tags_url, offline_only=offline_only)
-            resp = requests.get(tags_url, timeout=0.6)
+            resp = self._http().get(tags_url, timeout=0.6)
             if resp.status_code != 200:
                 return None
             models = resp.json().get("models") or []

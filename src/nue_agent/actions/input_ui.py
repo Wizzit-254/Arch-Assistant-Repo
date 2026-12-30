@@ -491,9 +491,23 @@ def read_text_action(
     }
 
 
+def _open_clipboard_retry(retries: int = 4, delay_s: float = 0.025) -> None:
+    last_exc: Optional[Exception] = None
+    for attempt in range(retries):
+        try:
+            win32clipboard.OpenClipboard()
+            return
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 < retries:
+                time.sleep(delay_s)
+    assert last_exc is not None
+    raise last_exc
+
+
 def clipboard_action(*, action: str, text: Optional[str] = None) -> Dict[str, Any]:
     if action == "get":
-        win32clipboard.OpenClipboard()
+        _open_clipboard_retry()
         try:
             if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
                 data = str(win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT))
@@ -511,14 +525,14 @@ def clipboard_action(*, action: str, text: Optional[str] = None) -> Dict[str, An
 
     if action == "set":
         val = str(text or "")
-        win32clipboard.OpenClipboard()
+        _open_clipboard_retry()
         try:
             win32clipboard.EmptyClipboard()
             win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, val)
         finally:
             win32clipboard.CloseClipboard()
         # Verify by read-back
-        win32clipboard.OpenClipboard()
+        _open_clipboard_retry()
         try:
             readback = str(win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT))
         finally:
