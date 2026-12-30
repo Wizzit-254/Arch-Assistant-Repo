@@ -1801,7 +1801,7 @@ pub fn check_workspace_command(cmd: &str) -> WorkspaceExecPolicy {
     WorkspaceExecPolicy::Allowed
 }
 
-fn is_sensitive_env_key(k: &str) -> bool {
+pub(crate) fn is_sensitive_env_key(k: &str) -> bool {
     let up = k.to_ascii_uppercase();
     up.contains("KEY")
         || up.contains("TOKEN")

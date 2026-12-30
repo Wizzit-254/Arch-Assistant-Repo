@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::env;
 use std::ffi::c_void;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::TcpStream;
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
@@ -1073,11 +1073,20 @@ pub fn check_command_safety(cmd: &str) -> CommandSafety {
         ("vssadmin delete shadows", "deleting Volume Shadow Copies is blocked"),
         ("wbadmin delete", "deleting system backups is blocked"),
         ("wmic shadowcopy delete", "deleting Volume Shadow Copies is blocked"),
+        ("certutil -urlcache", "certutil remote download is blocked"),
+        ("certutil.exe -urlcache", "certutil remote download is blocked"),
+        ("bitsadmin /transfer", "bitsadmin remote transfer is blocked"),
+        ("bitsadmin.exe /transfer", "bitsadmin remote transfer is blocked"),
+        ("-encodedcommand", "encoded PowerShell execution is blocked"),
+        (" -enc ", "encoded PowerShell execution is blocked"),
     ];
     for (pat, reason) in hard_tokens {
         if collapsed.contains(pat) {
             return CommandSafety::Blocked(format!("Blocked for safety: {reason}."));
         }
+    }
+    if collapsed.contains("-verb runas") || collapsed.contains("-verb 'runas'") || collapsed.contains("-verb \"runas\"") {
+        return CommandSafety::Blocked("Blocked for safety: privilege escalation (-Verb RunAs) is blocked.".into());
     }
 
     // `format c:` / `format.com c:` (avoid matching PowerShell `Format-Table` / `Format-List` / `-f`).
@@ -1233,6 +1242,12 @@ pub fn tool_run_command(cmd: &str, cwd: &Path, timeout_secs: u64, allow_risky: b
         "-Command",
         cmd,
     ]);
+    // Security: scrub sensitive credential/token env vars from child PowerShell process.
+    for (k, _) in env::vars() {
+        if crate::workspace::is_sensitive_env_key(&k) {
+            p.env_remove(&k);
+        }
+    }
     if cwd.is_dir() {
         p.current_dir(cwd);
     }
@@ -1275,8 +1290,10 @@ pub fn tool_run_command(cmd: &str, cwd: &Path, timeout_secs: u64, allow_risky: b
         }
     };
 
-    let (stdout, out_trunc) = h_out.join().unwrap_or_default();
-    let (stderr, err_trunc) = h_err.join().unwrap_or_default();
+    let (stdout_raw, out_trunc) = h_out.join().unwrap_or_default();
+    let (stderr_raw, err_trunc) = h_err.join().unwrap_or_default();
+    let stdout = crate::workspace::scrub_secrets(&stdout_raw);
+    let stderr = crate::workspace::scrub_secrets(&stderr_raw);
     let code = status.and_then(|s| s.code()).unwrap_or(-1);
     json!({
         "ok": !timed_out && status.map(|s| s.success()).unwrap_or(false),
@@ -4564,8 +4581,7 @@ pub fn looks_like_cowork_goal(text: &str) -> bool {
 
 fn sse_event(stream: &mut TcpStream, event: &str, data: &Value) -> std::io::Result<()> {
     let line = format!("event: {event}\ndata: {data}\n\n");
-    stream.write_all(line.as_bytes())?;
-    stream.flush()
+    crate::write_chunked(stream, line.as_bytes())
 }
 
 fn sse_agent_chunk(stream: &mut TcpStream, text: &str) -> std::io::Result<()> {
@@ -4575,8 +4591,7 @@ fn sse_agent_chunk(stream: &mut TcpStream, text: &str) -> std::io::Result<()> {
         "role": "assistant",
     });
     let line = format!("data: {payload}\n\n");
-    stream.write_all(line.as_bytes())?;
-    stream.flush()
+    crate::write_chunked(stream, line.as_bytes())
 }
 
 fn sse_agent_done(stream: &mut TcpStream, model_id: &str) -> std::io::Result<()> {
@@ -4584,8 +4599,8 @@ fn sse_agent_done(stream: &mut TcpStream, model_id: &str) -> std::io::Result<()>
         "event: done\ndata: {}\n\n",
         json!({"done": true, "model": model_id})
     );
-    stream.write_all(line.as_bytes())?;
-    stream.flush()
+    crate::write_chunked(stream, line.as_bytes())?;
+    crate::finish_chunked(stream)
 }
 
 #[derive(Debug, PartialEq)]
@@ -4822,7 +4837,7 @@ fn call_agent_llm(
 ///
 /// Pure general-knowledge questions (e.g. "What is photosynthesis?") return false
 /// so they answer immediately in a single fast online LLM turn.
-pub fn needs_skydive_agent(text: &str) -> bool {
+pub fn needs_desktop_agent(text: &str) -> bool {
     let raw = text.trim();
     if raw.is_empty() || raw.len() > 1400 {
         return false;
@@ -4872,7 +4887,7 @@ pub fn needs_skydive_agent(text: &str) -> bool {
     looks_like_cowork_goal(raw)
 }
 
-fn skydive_voice_system_prompt(workspace: &Path) -> String {
+fn nue_voice_agent_system_prompt(workspace: &Path) -> String {
     format!(
         "You are Nue, a fast autonomous desktop agent on Windows. \
 You CAN and MUST inspect the user's PC, list folders/files, open apps, search YouTube or the web in the user's browser, check system stats, manage notes/tasks/reminders, and complete multi-step tasks in one turn.\n\
@@ -4906,7 +4921,7 @@ Rules: Execute every part of a multi-step request before finishing. Never claim 
     )
 }
 
-fn skydive_offline_compact_prompt(workspace: &Path) -> String {
+fn nue_offline_agent_prompt(workspace: &Path) -> String {
     format!(
         "You are Nue, an offline Windows desktop agent. Workspace: {}.\n\
 Call ONE tool using ONLY JSON: {{\"tool\":\"NAME\",\"args\":{{...}}}}\n\
@@ -4936,9 +4951,9 @@ pub fn run_agent_plain(
     let mut online = !force_local && !forced_offline && crate::online_reachable();
 
     let sys_prompt = if online {
-        skydive_voice_system_prompt(&workspace)
+        nue_voice_agent_system_prompt(&workspace)
     } else {
-        skydive_offline_compact_prompt(&workspace)
+        nue_offline_agent_prompt(&workspace)
     };
     let mut convo: Vec<Value> = vec![json!({
         "role": "system",

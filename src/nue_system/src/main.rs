@@ -21,13 +21,13 @@ const MAX_PATH: usize = 260;
 pub struct MEMORYSTATUSEX {
     pub dwLength: DWORD,
     pub dwMemoryLoad: DWORD,
-    pub ullTotalPhys: usize,
-    pub ullAvailPhys: usize,
-    pub ullTotalPageFile: usize,
-    pub ullAvailPageFile: usize,
-    pub ullTotalVirtual: usize,
-    pub ullAvailVirtual: usize,
-    pub ullAvailExtendedVirtual: usize,
+    pub ullTotalPhys: u64,
+    pub ullAvailPhys: u64,
+    pub ullTotalPageFile: u64,
+    pub ullAvailPageFile: u64,
+    pub ullTotalVirtual: u64,
+    pub ullAvailVirtual: u64,
+    pub ullAvailExtendedVirtual: u64,
 }
 
 impl Default for MEMORYSTATUSEX {
@@ -283,35 +283,39 @@ fn list_running_apps() -> Vec<RunningApp> {
     apps
 }
 
-fn clear_temp_files() -> GenericResponse {
-    let dirs = [
+fn clean_temp_dirs(max_files: usize) -> (usize, u64) {
+    let raw_dirs = [
         env::var("TEMP").unwrap_or_default(),
         env::var("TMP").unwrap_or_default(),
         r"C:\Windows\Temp".to_string(),
         r"C:\Windows\Prefetch".to_string(),
     ];
-
+    let mut seen = std::collections::HashSet::new();
     let mut total_freed: u64 = 0;
     let mut total_count: usize = 0;
-    let max_files: usize = 300;
 
-    for dir in &dirs {
-        if dir.is_empty() || !std::path::Path::new(dir).exists() {
+    for dir in &raw_dirs {
+        let trimmed = dir.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten().take(max_files) {
-                let path = entry.path();
-                if path.is_file() {
-                    if let Ok(metadata) = path.metadata() {
-                        total_freed += metadata.len();
-                        if fs::remove_file(&path).is_ok() {
-                            total_count += 1;
-                        }
-                    }
-                }
+        let key = trimmed.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+        if !seen.insert(key) || !std::path::Path::new(trimmed).exists() {
+            continue;
+        }
+        if let Ok(entries) = fs::read_dir(trimmed) {
+            for entry in entries.flatten() {
                 if total_count >= max_files {
                     break;
+                }
+                let path = entry.path();
+                if path.is_file() {
+                    let size = path.metadata().map(|m| m.len()).unwrap_or(0);
+                    // Only count bytes after the file is actually removed.
+                    if fs::remove_file(&path).is_ok() {
+                        total_freed = total_freed.saturating_add(size);
+                        total_count += 1;
+                    }
                 }
             }
         }
@@ -319,7 +323,11 @@ fn clear_temp_files() -> GenericResponse {
             break;
         }
     }
+    (total_count, total_freed)
+}
 
+fn clear_temp_files() -> GenericResponse {
+    let (total_count, total_freed) = clean_temp_dirs(300);
     let mb = total_freed as f64 / (1024.0 * 1024.0);
     GenericResponse {
         ok: true,
@@ -343,41 +351,7 @@ fn flush_dns() -> GenericResponse {
 }
 
 fn optimize_pc() -> GenericResponse {
-    let mut total_freed: u64 = 0;
-    let mut total_count: usize = 0;
-    let max_files: usize = 300;
-
-    let dirs = [
-        env::var("TEMP").unwrap_or_default(),
-        env::var("TMP").unwrap_or_default(),
-        r"C:\Windows\Temp".to_string(),
-        r"C:\Windows\Prefetch".to_string(),
-    ];
-
-    for dir in &dirs {
-        if dir.is_empty() || !std::path::Path::new(dir).exists() {
-            continue;
-        }
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten().take(max_files) {
-                let path = entry.path();
-                if path.is_file() {
-                    if let Ok(metadata) = path.metadata() {
-                        total_freed += metadata.len();
-                        if fs::remove_file(&path).is_ok() {
-                            total_count += 1;
-                        }
-                    }
-                }
-                if total_count >= max_files {
-                    break;
-                }
-            }
-        }
-        if total_count >= max_files {
-            break;
-        }
-    }
+    let (total_count, total_freed) = clean_temp_dirs(300);
 
     let _ = std::process::Command::new("ipconfig").arg("/flushdns").creation_flags(0x08000000).output();
 
@@ -391,6 +365,10 @@ fn optimize_pc() -> GenericResponse {
     }
 }
 
+fn print_json<T: Serialize>(value: &T) {
+    println!("{}", serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string()));
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
@@ -401,23 +379,23 @@ fn main() {
     match args[1].as_str() {
         "system_specs" => {
             let specs = get_system_specs();
-            println!("{}", serde_json::to_string(&specs).unwrap());
+            print_json(&specs);
         }
         "list_running_apps" => {
             let apps = list_running_apps();
-            println!("{}", serde_json::to_string(&AppsResponse { ok: true, apps }).unwrap());
+            print_json(&AppsResponse { ok: true, apps });
         }
         "clear_temp_files" => {
             let resp = clear_temp_files();
-            println!("{}", serde_json::to_string(&resp).unwrap());
+            print_json(&resp);
         }
         "flush_dns" => {
             let resp = flush_dns();
-            println!("{}", serde_json::to_string(&resp).unwrap());
+            print_json(&resp);
         }
         "optimize_pc" => {
             let resp = optimize_pc();
-            println!("{}", serde_json::to_string(&resp).unwrap());
+            print_json(&resp);
         }
         "get_battery" => {
             let (pct, status) = get_battery();
@@ -425,7 +403,7 @@ fn main() {
                 ok: pct.is_some(),
                 message: format!("battery: {:?}%, status: {:?}", pct, status),
             };
-            println!("{}", serde_json::to_string(&resp).unwrap());
+            print_json(&resp);
         }
         _ => {
             eprintln!("unknown command: {}", args[1]);

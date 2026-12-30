@@ -1,7 +1,7 @@
 //! OpenAI compatible chat passthrough: vision routing, tool calls and streaming.
 
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -55,7 +55,13 @@ fn flatten_messages_text_only(messages: &Value) -> Vec<Value> {
     out
 }
 
-fn openai_sse_write(stream: &mut TcpStream, model: &str, content: &str, tool_calls: Option<&Value>) {
+fn openai_sse_single_shot(
+    stream: &mut TcpStream,
+    cors_origin: Option<&str>,
+    model: &str,
+    content: &str,
+    tool_calls: Option<&Value>,
+) {
     let mut delta = json!({"role": "assistant"});
     if !content.is_empty() {
         delta["content"] = json!(content);
@@ -76,8 +82,15 @@ fn openai_sse_write(stream: &mut TcpStream, model: &str, content: &str, tool_cal
         "model": model,
         "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]
     });
-    let _ = write!(stream, "data: {first}\n\ndata: {end}\n\ndata: [DONE]\n\n");
-    let _ = stream.flush();
+    let body = format!("data: {first}\n\ndata: {end}\n\ndata: [DONE]\n\n");
+    crate::write_simple_response(
+        stream,
+        200,
+        "OK",
+        "text/event-stream",
+        body.as_bytes(),
+        cors_origin,
+    );
 }
 
 fn openai_json_body(model: &str, content: &str, tool_calls: Option<Value>) -> Vec<u8> {
@@ -160,14 +173,14 @@ fn forward_vision_sidecar(payload: &Value, stream: &mut TcpStream, cors_origin: 
             match resp.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if stream.write_all(&buf[..n]).is_err() {
+                    if crate::write_chunked(stream, &buf[..n]).is_err() {
                         break;
                     }
-                    let _ = stream.flush();
                 }
                 Err(_) => break,
             }
         }
+        let _ = crate::finish_chunked(stream);
         return true;
     }
     if let Ok(bytes) = resp.bytes() {
@@ -203,8 +216,7 @@ pub fn handle_openai_passthrough(
             .map(|e| e.to_string())
             .unwrap_or_else(|| "Offline mode is active (zero-egress gate): online model requests are blocked.".to_string());
         if want_stream {
-            let _ = crate::sse_head(stream, cors_origin);
-            openai_sse_write(stream, &requested_model, &err_msg, None);
+            openai_sse_single_shot(stream, cors_origin, &requested_model, &err_msg, None);
         } else {
             let err_doc = json!({
                 "error": {
@@ -294,14 +306,14 @@ pub fn handle_openai_passthrough(
                             Ok(0) => break,
                             Ok(n) => {
                                 wrote = true;
-                                if stream.write_all(&buf[..n]).is_err() {
+                                if crate::write_chunked(stream, &buf[..n]).is_err() {
                                     break;
                                 }
-                                let _ = stream.flush();
                             }
                             Err(_) => break,
                         }
                     }
+                    let _ = crate::finish_chunked(stream);
                     if wrote {
                         crate::net::charge_api_request();
                         return;
@@ -310,13 +322,12 @@ pub fn handle_openai_passthrough(
                     if !bytes.is_empty() {
                         crate::net::charge_api_request();
                         if want_stream {
-                            let _ = crate::sse_head(stream, cors_origin);
                             if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
                                 let content = crate::online_answer_text(&v);
                                 let tc = v.pointer("/choices/0/message/tool_calls");
-                                openai_sse_write(stream, &requested_model, &content, tc);
+                                openai_sse_single_shot(stream, cors_origin, &requested_model, &content, tc);
                             } else {
-                                openai_sse_write(stream, &requested_model, "", None);
+                                openai_sse_single_shot(stream, cors_origin, &requested_model, "", None);
                             }
                         } else {
                             crate::write_simple_response(
@@ -420,8 +431,7 @@ pub fn handle_openai_passthrough(
     let final_text = if extracted_tc.is_some() { "" } else { clean.as_str() };
 
     if want_stream {
-        let _ = crate::sse_head(stream, cors_origin);
-        openai_sse_write(stream, &requested_model, final_text, extracted_tc.as_ref());
+        openai_sse_single_shot(stream, cors_origin, &requested_model, final_text, extracted_tc.as_ref());
     } else {
         let body = openai_json_body(&requested_model, final_text, extracted_tc);
         crate::write_simple_response(stream, 200, "OK", "application/json", &body, cors_origin);

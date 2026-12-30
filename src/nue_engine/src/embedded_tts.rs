@@ -5,6 +5,7 @@
 //! Windows Task Manager or flash a CMD window.
 
 use std::ffi::{c_char, c_int, c_void, CString, OsStr};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -16,10 +17,14 @@ static EMBEDDED_PY_STARTED: AtomicBool = AtomicBool::new(false);
 static PY_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
+const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn SetDllDirectoryW(lpPathName: *const u16) -> i32;
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
+    fn LoadLibraryExW(lpLibFileName: *const u16, hFile: *mut c_void, dwFlags: u32) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const c_char) -> *mut c_void;
 }
 
@@ -38,6 +43,28 @@ pub fn tts_port() -> u16 {
 pub fn port_open(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
+
+/// Verify an HTTP 200 `/health` reply on `port` without blocking for TCP EOF.
+pub fn http_health_ok(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = s.set_nodelay(true);
+    let _ = s.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = s.set_write_timeout(Some(Duration::from_millis(800)));
+    let req = format!(
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if s.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut head = [0u8; 32];
+    match s.read(&mut head) {
+        Ok(n) if n >= 12 => &head[..12] == b"HTTP/1.1 200" || &head[..12] == b"HTTP/1.0 200",
+        _ => false,
+    }
 }
 
 /// Locate Python 3.12 home containing `python312.dll` and `Lib/site-packages`.
@@ -106,8 +133,14 @@ fn build_python_boot_script(py_home: &Path, backend_dir: &Path) -> String {
 /// process in Task Manager!). Returns true if port 48099 is up or starts within `wait_ms`.
 pub fn ensure_inprocess_tts(app_root: &Path, wait_ms: u64) -> bool {
     let port = tts_port();
-    if port_open(port) {
+    if http_health_ok(port) {
         return true;
+    }
+    if port_open(port) {
+        crate::log_debug(&format!(
+            "embedded_tts: port {port} is open but /health did not return 200"
+        ));
+        return false;
     }
 
     if !EMBEDDED_PY_STARTED.swap(true, Ordering::SeqCst) {
@@ -133,11 +166,11 @@ pub fn ensure_inprocess_tts(app_root: &Path, wait_ms: u64) -> bool {
     }
 
     if wait_ms == 0 {
-        return port_open(port);
+        return http_health_ok(port);
     }
     let deadline = Instant::now() + Duration::from_millis(wait_ms);
     while Instant::now() < deadline {
-        if port_open(port) {
+        if http_health_ok(port) {
             return true;
         }
         thread::sleep(Duration::from_millis(150));
@@ -168,12 +201,17 @@ fn run_python_tts_inprocess(py_home: &Path, backend_dir: &Path, port: u16) {
 
     unsafe {
         let home_w = to_wide(py_home.as_os_str());
-        SetDllDirectoryW(home_w.as_ptr());
-
         let dll_w = to_wide(dll_path.as_os_str());
-        let h_py = LoadLibraryW(dll_w.as_ptr());
+        // Prefer LOAD_WITH_ALTERED_SEARCH_PATH so we don't mutate process-wide DLL search order
+        // (which could collide with local_llm loading ggml/ncore DLLs concurrently).
+        let mut h_py = LoadLibraryExW(dll_w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
         if h_py.is_null() {
-            crate::log_debug("embedded_tts: LoadLibraryW(python3xx.dll) failed");
+            SetDllDirectoryW(home_w.as_ptr());
+            h_py = LoadLibraryW(dll_w.as_ptr());
+            SetDllDirectoryW(std::ptr::null());
+        }
+        if h_py.is_null() {
+            crate::log_debug("embedded_tts: LoadLibraryExW(python3xx.dll) failed");
             return;
         }
 

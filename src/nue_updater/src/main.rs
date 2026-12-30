@@ -336,16 +336,79 @@ fn read_local_state(path: &Path) -> Option<UpdateState> {
     serde_json::from_str::<UpdateState>(&raw).ok()
 }
 
+const MAX_DOWNLOAD_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(
+        host.trim().to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1" | "[::1]"
+    )
+}
+
+/// Enforce HTTPS (allowing HTTP strictly for loopback test servers), reject
+/// embedded credentials/control chars, and keep manifest download URLs on the
+/// same origin host (or `arch-ai.co.ke` subdomain) as `base_url`.
+fn validate_update_url(raw_url: &str, base_url: &str) -> Result<String, String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return Err("invalid update URL".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("invalid update URL ({trimmed}): {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("refusing update URL with embedded credentials".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "update URL missing host".to_string())?
+        .to_ascii_lowercase();
+    match parsed.scheme() {
+        "https" => {}
+        "http" if is_loopback_host(&host) => {}
+        other => {
+            return Err(format!(
+                "refusing insecure update URL scheme '{other}' for host '{host}'"
+            ));
+        }
+    }
+    if let Ok(base) = reqwest::Url::parse(base_url.trim()) {
+        if let Some(base_host) = base.host_str() {
+            let bh = base_host.to_ascii_lowercase();
+            let same_host = host == bh;
+            let same_arch_domain = (bh == "arch-ai.co.ke" || bh.ends_with(".arch-ai.co.ke"))
+                && (host == "arch-ai.co.ke" || host.ends_with(".arch-ai.co.ke"));
+            let both_loopback = is_loopback_host(&bh) && is_loopback_host(&host);
+            if !same_host && !same_arch_domain && !both_loopback {
+                return Err(format!(
+                    "refusing cross-host manifest URL '{host}' (expected '{bh}')"
+                ));
+            }
+        }
+    }
+    Ok(parsed.to_string())
+}
+
 fn write_local_state(path: &Path, state: &UpdateState) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create state dir failed: {e}"))?;
     }
     let body = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
-    fs::write(path, body).map_err(|e| format!("write state file failed: {e}"))
+    let fname = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "update_state.json".into());
+    let tmp = path.with_file_name(format!(".{fname}.tmp.{}", std::process::id()));
+    fs::write(&tmp, &body).map_err(|e| format!("write temp state file failed: {e}"))?;
+    if fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        fs::write(path, &body).map_err(|e| format!("write state file failed: {e}"))?;
+    }
+    Ok(())
 }
 
 fn fetch_manifest(client: &reqwest::blocking::Client, url: &str) -> Option<UpdateManifest> {
-    let resp = client.get(url).timeout(Duration::from_secs(12)).send().ok()?;
+    let validated = validate_update_url(url, url).ok()?;
+    let resp = client.get(&validated).timeout(Duration::from_secs(12)).send().ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -359,10 +422,11 @@ fn probe_remote_meta(
     manifest: Option<&UpdateManifest>,
 ) -> Result<RemoteMeta, String> {
     let m_entry = manifest.and_then(|m| m.apps.get(target.key()));
-    let installer_url = m_entry
+    let raw_installer_url = m_entry
         .and_then(|e| e.url.clone())
         .filter(|u| !u.trim().is_empty())
         .unwrap_or_else(|| format!("{}/{}", cli.base_url, target.installer_filename()));
+    let installer_url = validate_update_url(&raw_installer_url, &cli.base_url)?;
 
     let head = client
         .head(&installer_url)
@@ -465,8 +529,26 @@ fn download_and_verify(
         .send()
         .map_err(|e| format!("download request failed: {e}"))?;
     let status = resp.status();
-    let resuming = status == reqwest::StatusCode::PARTIAL_CONTENT && existing_len > 0;
-    if !status.is_success() && !resuming {
+    let expected_range_prefix = format!("bytes {existing_len}-");
+    let range_matches = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().starts_with(&expected_range_prefix))
+        .unwrap_or(false);
+    let mut resuming = status == reqwest::StatusCode::PARTIAL_CONTENT && existing_len > 0 && range_matches;
+    if status == reqwest::StatusCode::PARTIAL_CONTENT && existing_len > 0 && !range_matches {
+        // Server returned 206 with an unexpected range; discard stale .part and restart cleanly.
+        let _ = fs::remove_file(&part_path);
+        resp = client
+            .get(&meta.url)
+            .send()
+            .map_err(|e| format!("clean download retry failed: {e}"))?;
+        resuming = false;
+        if !resp.status().is_success() {
+            return Err(format!("download retry returned HTTP {}", resp.status().as_u16()));
+        }
+    } else if !status.is_success() && !resuming {
         return Err(format!("download returned HTTP {}", status.as_u16()));
     }
 
@@ -479,6 +561,7 @@ fn download_and_verify(
         File::create(&part_path).map_err(|e| format!("create part file failed: {e}"))?
     };
 
+    let mut total_written = if resuming { existing_len } else { 0 };
     let mut buf = [0u8; 65536];
     loop {
         let n = resp
@@ -486,6 +569,12 @@ fn download_and_verify(
             .map_err(|e| format!("stream read error: {e}"))?;
         if n == 0 {
             break;
+        }
+        total_written = total_written.saturating_add(n as u64);
+        if total_written > MAX_DOWNLOAD_BYTES {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err("downloaded installer exceeded maximum allowed size".to_string());
         }
         file.write_all(&buf[..n])
             .map_err(|e| format!("disk write error: {e}"))?;
@@ -557,6 +646,15 @@ fn download_and_verify(
 
 /// Strict path guard preventing accidental deletion outside a verified Arch/Nue app folder.
 fn verify_safe_install_dir(dir: &Path, target: AppTarget) -> Result<(), String> {
+    if dir
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!(
+            "refusing install path containing parent traversal ('..'): {}",
+            dir.display()
+        ));
+    }
     let s = dir.to_string_lossy();
     let trimmed = s.trim();
     if trimmed.len() < 8 {
@@ -992,7 +1090,7 @@ fn main() {
                 "updates_available": any,
                 "apps": check_results,
             }))
-            .unwrap()
+            .unwrap_or_else(|_| "{}".to_string())
         );
         std::process::exit(if any { 10 } else { 0 });
     }
@@ -1006,7 +1104,7 @@ fn main() {
                 "message": "Already up to date",
                 "apps": check_results,
             }))
-            .unwrap()
+            .unwrap_or_else(|_| "{}".to_string())
         );
         return;
     }
@@ -1062,7 +1160,9 @@ fn main() {
             target.key(),
             now_epoch()
         ));
-        if let Err(e) = fs::write(&meta_file, serde_json::to_string_pretty(&next_state).unwrap()) {
+        let meta_json = serde_json::to_string_pretty(&next_state)
+            .unwrap_or_else(|_| "{}".to_string());
+        if let Err(e) = fs::write(&meta_file, meta_json) {
             eprintln!("failed writing temp meta file: {e}");
             std::process::exit(1);
         }
@@ -1105,6 +1205,27 @@ mod tests {
             AppTarget::Nue
         )
         .is_ok());
+        assert!(verify_safe_install_dir(
+            Path::new(r"C:\Windows\..\arch"),
+            AppTarget::Arch
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn update_url_validator_enforces_https_and_origin_host() {
+        let prod = "https://arch-ai.co.ke/downloads";
+        assert!(validate_update_url("https://arch-ai.co.ke/downloads/ArchAssistantSetup-x64.exe", prod).is_ok());
+        assert!(validate_update_url("https://cdn.arch-ai.co.ke/ArchAssistantSetup-x64.exe", prod).is_ok());
+        assert!(validate_update_url("http://arch-ai.co.ke/downloads/ArchAssistantSetup-x64.exe", prod).is_err());
+        assert!(validate_update_url("https://evil.example/ArchAssistantSetup-x64.exe", prod).is_err());
+        assert!(validate_update_url("https://user:pass@arch-ai.co.ke/ArchAssistantSetup-x64.exe", prod).is_err());
+        assert!(validate_update_url("file:///C:/Windows/calc.exe", prod).is_err());
+        // Local loopback test servers remain allowed for E2E verification.
+        assert!(validate_update_url(
+            "http://127.0.0.1:8765/ArchAssistantSetup-x64.exe",
+            "http://127.0.0.1:8765"
+        ).is_ok());
     }
 
     #[test]

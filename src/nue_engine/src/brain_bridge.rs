@@ -9,14 +9,18 @@
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
 const MAX_BODY: usize = 25 * 1024 * 1024;
+const MAX_BRIDGE_CONNS: usize = 64;
+const DESKTOP_AGENT_TIMEOUT_SECS: u64 = 90;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -65,9 +69,17 @@ pub fn parse_bridge_cli(args: &[String]) -> Option<BridgeCli> {
             }
             "--host" => {
                 if let Some(v) = take() {
-                    let clean = v.trim().to_ascii_lowercase();
-                    if matches!(clean.as_str(), "127.0.0.1" | "localhost" | "::1") {
-                        host = clean;
+                    let clean = v
+                        .trim()
+                        .trim_start_matches('[')
+                        .trim_end_matches(']')
+                        .to_ascii_lowercase();
+                    match clean.as_str() {
+                        // Normalize localhost to IPv4 loopback so Windows never binds [::1] only
+                        // while clients connect to 127.0.0.1.
+                        "127.0.0.1" | "localhost" => host = "127.0.0.1".to_string(),
+                        "::1" => host = "::1".to_string(),
+                        _ => host = "127.0.0.1".to_string(),
                     }
                 }
             }
@@ -102,22 +114,109 @@ fn unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn send_json(stream: &mut TcpStream, status: u16, reason: &str, body: &Value) {
-    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
+fn is_loopback_name(name: &str) -> bool {
+    matches!(name, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn is_allowed_host(host: Option<&str>) -> bool {
+    let Some(raw) = host else { return true };
+    let h = raw.trim().to_ascii_lowercase();
+    if h.is_empty() {
+        return true;
+    }
+    let name = if h.starts_with('[') {
+        h.split(']').next().unwrap_or("").trim_start_matches('[')
+    } else {
+        h.split(':').next().unwrap_or("")
+    };
+    is_loopback_name(name)
+}
+
+fn validate_origin(origin: Option<&str>) -> Result<Option<String>, ()> {
+    let Some(raw) = origin else { return Ok(None) };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed == "null" {
+        return Err(());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))
+        .ok_or(())?;
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = if authority.starts_with('[') {
+        authority
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if is_loopback_name(host) {
+        Ok(Some(trimmed.to_string()))
+    } else {
+        Err(())
+    }
+}
+
+fn is_cross_site_fetch(sec_fetch_site: Option<&str>) -> bool {
+    matches!(
+        sec_fetch_site
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("cross-site")
+    )
+}
+
+/// Coalesce status + headers + body into ONE single `write_all` with `Content-Length`
+/// so responses complete in <1ms even on Windows 11 builds where loopback `cwnd`
+/// collapses after the first write.
+fn send_response_single_write(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    body: &[u8],
+    cors_origin: Option<&str>,
+) {
+    let cors = match cors_origin {
+        Some(o) => format!("Access-Control-Allow-Origin: {o}\r\nVary: Origin\r\n"),
+        None => String::new(),
+    };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        bytes.len()
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\n{cors}Connection: close\r\n\r\n",
+        body.len()
     );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(&bytes);
+    let mut pkt = Vec::with_capacity(head.len() + body.len());
+    pkt.extend_from_slice(head.as_bytes());
+    pkt.extend_from_slice(body);
+    let _ = stream.write_all(&pkt);
     let _ = stream.flush();
 }
 
-fn send_sse_openai(stream: &mut TcpStream, model: &str, content: &str) {
+fn send_json(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    body: &Value,
+    cors_origin: Option<&str>,
+) {
+    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
+    send_response_single_write(stream, status, reason, "application/json", &bytes, cors_origin);
+}
+
+fn send_sse_openai(
+    stream: &mut TcpStream,
+    model: &str,
+    content: &str,
+    cors_origin: Option<&str>,
+) {
     let created = unix_secs();
     let id = format!("chatcmpl-nue-{created}");
-    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
-    let _ = stream.write_all(head.as_bytes());
     let chunk = json!({
         "id": id,
         "object": "chat.completion.chunk",
@@ -140,13 +239,23 @@ fn send_sse_openai(stream: &mut TcpStream, model: &str, content: &str) {
             "finish_reason": "stop"
         }]
     });
-    let _ = write!(stream, "data: {chunk}\n\ndata: {done}\n\ndata: [DONE]\n\n");
-    let _ = stream.flush();
+    let body = format!("data: {chunk}\n\ndata: {done}\n\ndata: [DONE]\n\n");
+    send_response_single_write(
+        stream,
+        200,
+        "OK",
+        "text/event-stream; charset=utf-8",
+        body.as_bytes(),
+        cors_origin,
+    );
 }
 
-fn send_ndjson_ollama(stream: &mut TcpStream, model: &str, content: &str) {
-    let head = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
-    let _ = stream.write_all(head.as_bytes());
+fn send_ndjson_ollama(
+    stream: &mut TcpStream,
+    model: &str,
+    content: &str,
+    cors_origin: Option<&str>,
+) {
     let line = json!({
         "model": model,
         "created_at": crate::optimize::chrono_now(),
@@ -155,8 +264,15 @@ fn send_ndjson_ollama(stream: &mut TcpStream, model: &str, content: &str) {
         "done": true,
         "done_reason": "stop",
     });
-    let _ = write!(stream, "{line}\n");
-    let _ = stream.flush();
+    let body = format!("{line}\n");
+    send_response_single_write(
+        stream,
+        200,
+        "OK",
+        "application/x-ndjson",
+        body.as_bytes(),
+        cors_origin,
+    );
 }
 
 fn extract_latest_user_text(messages: &Value) -> String {
@@ -287,10 +403,13 @@ fn try_run_desktop_agent(goal: &str, offline_only: bool) -> Option<String> {
     let mut cmd = Command::new(&py);
     cmd.arg("-m")
         .arg("nue_agent.cli_bridge")
-        .arg("--goal")
-        .arg(goal)
+        // Bind value with `=` so goals starting with `-` can never inject CLI flags.
+        .arg(format!("--goal={goal}"))
         .env("PYTHONPATH", &src_dir)
-        .current_dir(&root);
+        .current_dir(&root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     if offline_only {
         cmd.arg("--offline");
     }
@@ -302,10 +421,35 @@ fn try_run_desktop_agent(goal: &str, offline_only: bool) -> Option<String> {
         goal.chars().take(80).collect::<String>()
     ));
 
-    let Ok(output) = cmd.output() else {
+    let Ok(mut child) = cmd.spawn() else {
         return None;
     };
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout_pipe = child.stdout.take();
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(r) = stdout_pipe {
+            let _ = r.take(1024 * 1024).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + Duration::from_secs(DESKTOP_AGENT_TIMEOUT_SECS);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    crate::log_debug("brain_bridge: nue_agent timed out; terminating child");
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => break,
+        }
+    }
+    let out_bytes = reader.join().unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&out_bytes);
     // Parse last JSON line from cli_bridge
     for line in stdout.lines().rev() {
         let trimmed = line.trim();
@@ -395,15 +539,71 @@ fn handle_bridge_client(mut stream: TcpStream, alias: String) {
     let path = parts[1].split('?').next().unwrap_or(parts[1]).to_ascii_lowercase();
 
     let mut content_length = 0usize;
+    let mut host_hdr: Option<String> = None;
+    let mut origin_hdr: Option<String> = None;
+    let mut sec_fetch_site: Option<String> = None;
+    let mut expect_continue = false;
     for l in lines {
         if let Some((k, v)) = l.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse().unwrap_or(0);
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("content-length") {
+                content_length = val.parse().unwrap_or(0);
+            } else if key.eq_ignore_ascii_case("host") {
+                host_hdr = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("origin") {
+                origin_hdr = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("sec-fetch-site") {
+                sec_fetch_site = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("expect")
+                && val.eq_ignore_ascii_case("100-continue")
+            {
+                expect_continue = true;
             }
         }
     }
+    // Security: block DNS rebinding & cross-origin/cross-site CSRF before reading body.
+    if !is_allowed_host(host_hdr.as_deref()) {
+        send_json(&mut stream, 403, "Forbidden", &json!({"error": "forbidden host"}), None);
+        return;
+    }
+    let cors_origin = match validate_origin(origin_hdr.as_deref()) {
+        Ok(o) => o,
+        Err(()) => {
+            send_json(&mut stream, 403, "Forbidden", &json!({"error": "forbidden origin"}), None);
+            return;
+        }
+    };
+    if is_cross_site_fetch(sec_fetch_site.as_deref()) {
+        send_json(
+            &mut stream,
+            403,
+            "Forbidden",
+            &json!({"error": "cross-site request blocked"}),
+            None,
+        );
+        return;
+    }
+    if method.eq_ignore_ascii_case("OPTIONS") {
+        let cors = match cors_origin.as_deref() {
+            Some(o) => format!("Access-Control-Allow-Origin: {o}\r\nVary: Origin\r\n"),
+            None => String::new(),
+        };
+        let head = format!(
+            "HTTP/1.1 204 No Content\r\n{cors}Access-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.flush();
+        return;
+    }
     if content_length > MAX_BODY {
-        send_json(&mut stream, 413, "Payload Too Large", &json!({"error": "too large"}));
+        send_json(
+            &mut stream,
+            413,
+            "Payload Too Large",
+            &json!({"error": "too large"}),
+            cors_origin.as_deref(),
+        );
         return;
     }
 
@@ -412,6 +612,10 @@ fn handle_bridge_client(mut stream: TcpStream, alias: String) {
     if content_length > 0 {
         let take = initial.len().min(content_length);
         body.extend_from_slice(&initial[..take]);
+        if expect_continue && body.len() < content_length {
+            let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+            let _ = stream.flush();
+        }
         let mut chunk = [0u8; 8192];
         while body.len() < content_length {
             let want = (content_length - body.len()).min(chunk.len());
@@ -421,11 +625,54 @@ fn handle_bridge_client(mut stream: TcpStream, alias: String) {
                 Err(_) => break,
             }
         }
+        if body.len() < content_length {
+            send_json(
+                &mut stream,
+                400,
+                "Bad Request",
+                &json!({"error": "incomplete request body"}),
+                cors_origin.as_deref(),
+            );
+            return;
+        }
     }
 
     match (method, path.as_str()) {
-        ("GET", "/health") | ("GET", "/v1/health") | ("GET", "/") => {
-            send_json(&mut stream, 200, "OK", &json!({"status": "ok", "model": alias}));
+        ("GET", "/health") | ("GET", "/v1/health") | ("GET", "/api/health") | ("GET", "/") => {
+            send_json(
+                &mut stream,
+                200,
+                "OK",
+                &json!({"status": "ok", "model": alias}),
+                cors_origin.as_deref(),
+            );
+        }
+        ("GET", "/props") => {
+            send_json(
+                &mut stream,
+                200,
+                "OK",
+                &json!({"default_generation_settings": {"n_ctx": 4096}, "total_slots": 1}),
+                cors_origin.as_deref(),
+            );
+        }
+        ("GET", "/api/version") => {
+            send_json(
+                &mut stream,
+                200,
+                "OK",
+                &json!({"version": "nue-engine"}),
+                cors_origin.as_deref(),
+            );
+        }
+        ("GET", "/api/show") | ("POST", "/api/show") => {
+            send_json(
+                &mut stream,
+                200,
+                "OK",
+                &json!({"license": "MIT", "details": {"family": "nue"}}),
+                cors_origin.as_deref(),
+            );
         }
         ("GET", "/v1/models") => {
             send_json(
@@ -441,9 +688,10 @@ fn handle_bridge_client(mut stream: TcpStream, alias: String) {
                         "owned_by": "nue"
                     }]
                 }),
+                cors_origin.as_deref(),
             );
         }
-        ("GET", "/api/tags") => {
+        ("GET", "/api/tags") | ("GET", "/api/models") => {
             send_json(
                 &mut stream,
                 200,
@@ -456,6 +704,7 @@ fn handle_bridge_client(mut stream: TcpStream, alias: String) {
                         "details": {"family": "nue"}
                     }]
                 }),
+                cors_origin.as_deref(),
             );
         }
         ("POST", "/v1/chat/completions") | ("POST", "/chat/completions") | ("POST", "/api/chat") => {
@@ -512,7 +761,7 @@ fn handle_bridge_client(mut stream: TcpStream, alias: String) {
 
             if is_openai {
                 if wants_stream {
-                    send_sse_openai(&mut stream, &model, &content);
+                    send_sse_openai(&mut stream, &model, &content, cors_origin.as_deref());
                 } else {
                     let created = unix_secs();
                     send_json(
@@ -531,42 +780,199 @@ fn handle_bridge_client(mut stream: TcpStream, alias: String) {
                             }],
                             "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
                         }),
+                        cors_origin.as_deref(),
                     );
                 }
             } else if wants_stream {
-                send_ndjson_ollama(&mut stream, &model, &content);
+                send_ndjson_ollama(&mut stream, &model, &content, cors_origin.as_deref());
             } else {
-                send_json(&mut stream, 200, "OK", &reply_obj);
+                send_json(&mut stream, 200, "OK", &reply_obj, cors_origin.as_deref());
             }
         }
         _ => {
-            send_json(&mut stream, 404, "Not Found", &json!({"error": "not found"}));
+            send_json(
+                &mut stream,
+                404,
+                "Not Found",
+                &json!({"error": "not found"}),
+                cors_origin.as_deref(),
+            );
         }
     }
 }
 
-/// Spawn the `Nue.exe` bridge HTTP server on `127.0.0.1:<port>` inside this process.
-pub fn spawn_bridge_listener(cli: BridgeCli) {
-    let bind_addr = format!("{}:{}", cli.host, cli.port);
-    let _ = std::fs::write(
-        crate::app_root().join("backend").join("nue_brain.port"),
-        format!("{}", cli.port),
-    );
-    thread::Builder::new()
-        .name("nue-brain-bridge".into())
-        .spawn(move || {
-            let Ok(listener) = TcpListener::bind(&bind_addr) else {
-                crate::log_debug(&format!("brain_bridge: failed to bind {bind_addr}"));
-                return;
-            };
-            crate::log_debug(&format!(
-                "brain_bridge: listening on http://{bind_addr} (alias={})",
-                cli.alias
-            ));
-            for stream in listener.incoming().flatten() {
-                let al = cli.alias.clone();
-                thread::spawn(move || handle_bridge_client(stream, al));
+fn write_port_file_atomic(port: u16) {
+    let path = crate::app_root().join("backend").join("nue_brain.port");
+    let tmp = path.with_file_name(format!(".nue_brain.port.tmp.{}", std::process::id()));
+    let content = format!("{port}");
+    if std::fs::write(&tmp, &content).is_ok() {
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::write(&path, &content);
+        }
+    }
+}
+
+/// Synchronously bind the `Nue.exe` bridge HTTP server on loopback so port
+/// failures surface immediately with a non-zero exit instead of hanging silently.
+pub fn bind_bridge_listener(cli: &BridgeCli) -> Result<TcpListener, String> {
+    let listener = TcpListener::bind((cli.host.as_str(), cli.port))
+        .map_err(|e| format!("brain_bridge: failed to bind {}:{} - {e}", cli.host, cli.port))?;
+    let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(cli.port);
+    write_port_file_atomic(bound_port);
+    crate::log_debug(&format!(
+        "brain_bridge: listening on http://{}:{} (alias={})",
+        cli.host, bound_port, cli.alias
+    ));
+    Ok(listener)
+}
+
+/// Serve incoming connections on a pre-bound bridge listener with a bounded concurrency cap.
+pub fn serve_bridge_listener(listener: TcpListener, alias: String) {
+    let active = Arc::new(AtomicUsize::new(0));
+    let alias_arc = Arc::new(alias);
+    for stream in listener.incoming().flatten() {
+        let prev = active.fetch_add(1, Ordering::AcqRel);
+        if prev >= MAX_BRIDGE_CONNS {
+            active.fetch_sub(1, Ordering::AcqRel);
+            let mut s = stream;
+            send_json(
+                &mut s,
+                503,
+                "Service Unavailable",
+                &json!({"error": "bridge busy"}),
+                None,
+            );
+            continue;
+        }
+        let al = (*alias_arc).clone();
+        let counter = Arc::clone(&active);
+        thread::spawn(move || {
+            struct Guard(Arc<AtomicUsize>);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::AcqRel);
+                }
             }
-        })
-        .ok();
+            let _guard = Guard(counter);
+            handle_bridge_client(stream, al);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn send_bridge_http(alias: &str, request: &str) -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let al = alias.to_string();
+        let srv = thread::spawn(move || {
+            let (s, _) = listener.accept().expect("accept");
+            handle_bridge_client(s, al);
+        });
+        let mut cli = TcpStream::connect(addr).expect("connect");
+        let _ = cli.set_read_timeout(Some(Duration::from_secs(3)));
+        cli.write_all(request.as_bytes()).expect("write");
+        let mut resp = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let mut head_end: Option<usize> = None;
+        let mut cl: Option<usize> = None;
+        loop {
+            match cli.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    resp.extend_from_slice(&tmp[..n]);
+                    if head_end.is_none() {
+                        if let Some(pos) = resp.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            head_end = Some(end);
+                            let h = String::from_utf8_lossy(&resp[..end]);
+                            for line in h.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        cl = v.trim().parse().ok();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let (Some(end), Some(len)) = (head_end, cl) {
+                        if resp.len() >= end + len {
+                            resp.truncate(end + len);
+                            break;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        drop(cli);
+        srv.join().expect("join");
+        String::from_utf8_lossy(&resp).to_string()
+    }
+
+    #[test]
+    fn parse_bridge_cli_normalizes_localhost_and_rejects_external() {
+        let args: Vec<String> = [
+            "nue_engine.exe",
+            "--host",
+            "localhost",
+            "--port",
+            "54321",
+            "-a",
+            "nue-local1",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let cli = parse_bridge_cli(&args).expect("bridge cli");
+        assert_eq!(cli.host, "127.0.0.1");
+        assert_eq!(cli.port, 54321);
+        assert_eq!(cli.alias, "nue-local1");
+
+        let ext_args: Vec<String> = ["nue_engine.exe", "--host", "0.0.0.0", "--port=54322"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let ext = parse_bridge_cli(&ext_args).expect("ext cli");
+        assert_eq!(ext.host, "127.0.0.1");
+    }
+
+    #[test]
+    fn bridge_http_endpoints_single_write_and_security_guards() {
+        let health = send_bridge_http(
+            "nue-local1",
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1:54321\r\n\r\n",
+        );
+        assert!(health.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(health.contains("X-Content-Type-Options: nosniff\r\n"));
+        assert!(health.contains("\"status\":\"ok\""));
+
+        let props = send_bridge_http(
+            "nue-local1",
+            "GET /props HTTP/1.1\r\nHost: 127.0.0.1:54321\r\n\r\n",
+        );
+        assert!(props.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(props.contains("\"total_slots\":1"));
+
+        let bad_host = send_bridge_http(
+            "nue-local1",
+            "GET /health HTTP/1.1\r\nHost: evil.example\r\n\r\n",
+        );
+        assert!(bad_host.starts_with("HTTP/1.1 403 Forbidden\r\n"));
+
+        let bad_origin = send_bridge_http(
+            "nue-local1",
+            "GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:54321\r\nOrigin: https://evil.example\r\n\r\n",
+        );
+        assert!(bad_origin.starts_with("HTTP/1.1 403 Forbidden\r\n"));
+
+        let bad_sfs = send_bridge_http(
+            "nue-local1",
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1:54321\r\nSec-Fetch-Site: cross-site\r\n\r\n",
+        );
+        assert!(bad_sfs.starts_with("HTTP/1.1 403 Forbidden\r\n"));
+    }
 }

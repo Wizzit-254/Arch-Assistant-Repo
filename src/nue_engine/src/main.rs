@@ -870,7 +870,7 @@ fn ollama_facade_chat(payload: &serde_json::Value) -> serde_json::Value {
             }
         }
         // ── Tier 2 Autonomous Multi-Step Desktop Agent (files, browser, apps, multitasking) ─
-        if !ran_custom_prompt && cowork::needs_skydive_agent(&last_user) {
+        if !ran_custom_prompt && cowork::needs_desktop_agent(&last_user) {
             log_debug("facade: routing to autonomous desktop agent");
             if let Some(answer) = cowork::run_agent_plain(&last_user, messages.as_array().map(|a| a.as_slice()).unwrap_or(&[]), &requested_model, force_local) {
                 let clean = sanitize_for_nue_bar(&answer);
@@ -1015,7 +1015,7 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
             );
             let answer = sanitize_for_nue_bar(&answer);
             if is_real_turn { narrate_full_reply_async(&answer); }
-            let _ = write!(stream, "{}\n", json!({
+            let line = format!("{}\n", json!({
                 "model": requested_model,
                 "created_at": optimize::chrono_now(),
                 "message": {"role": "assistant", "content": answer},
@@ -1025,7 +1025,8 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
                 "done_reason": "stop",
                 "optimisation_job": id,
             }));
-            let _ = stream.flush();
+            let _ = write_chunked(stream, line.as_bytes());
+            let _ = finish_chunked(stream);
             return true;
         }
 
@@ -1035,7 +1036,7 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
                 log_debug("facade: cowork fast dispatch answered (stream)");
                 let answer = sanitize_for_nue_bar(&answer);
                 if is_real_turn { narrate_full_reply_async(&answer); }
-                let _ = write!(stream, "{}\n", json!({
+                let line = format!("{}\n", json!({
                     "model": requested_model,
                     "created_at": optimize::chrono_now(),
                     "message": {"role": "assistant", "content": answer},
@@ -1044,7 +1045,8 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
                     "done": true,
                     "done_reason": "stop",
                 }));
-                let _ = stream.flush();
+                let _ = write_chunked(stream, line.as_bytes());
+                let _ = finish_chunked(stream);
                 return true;
             }
             Some(cowork::FastDispatch::RunPrompt(prompt)) => {
@@ -1068,7 +1070,7 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
                     started.elapsed().as_secs_f64()
                 ));
                 if is_real_turn { narrate_full_reply_async(&answer); }
-                let _ = write!(stream, "{}\n", json!({
+                let line = format!("{}\n", json!({
                     "model": requested_model,
                     "created_at": optimize::chrono_now(),
                     "message": {"role": "assistant", "content": answer},
@@ -1077,17 +1079,18 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
                     "done": true,
                     "done_reason": "stop",
                 }));
-                let _ = stream.flush();
+                let _ = write_chunked(stream, line.as_bytes());
+                let _ = finish_chunked(stream);
                 return true;
             }
         }
         // ── Tier 2 Autonomous Multi-Step Desktop Agent (stream facade) ──────
-        if !ran_custom_prompt && cowork::needs_skydive_agent(&last_user) {
+        if !ran_custom_prompt && cowork::needs_desktop_agent(&last_user) {
             log_debug("facade: routing to autonomous desktop agent (stream)");
             if let Some(answer) = cowork::run_agent_plain(&last_user, messages.as_array().map(|a| a.as_slice()).unwrap_or(&[]), &requested_model, force_local) {
                 let clean = sanitize_for_nue_bar(&answer);
                 if is_real_turn { narrate_full_reply_async(&clean); }
-                let _ = write!(stream, "{}\n", json!({
+                let line = format!("{}\n", json!({
                     "model": requested_model,
                     "created_at": optimize::chrono_now(),
                     "message": {"role": "assistant", "content": clean},
@@ -1096,7 +1099,8 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
                     "done": true,
                     "done_reason": "stop",
                 }));
-                let _ = stream.flush();
+                let _ = write_chunked(stream, line.as_bytes());
+                let _ = finish_chunked(stream);
                 return true;
             }
         }
@@ -1182,7 +1186,7 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
     if is_real_turn && !spoken_accum.trim().is_empty() {
         narrate_full_reply_async(&spoken_accum);
     }
-    let _ = write!(stream, "{}\n", json!({
+    let done_line = format!("{}\n", json!({
         "model": requested_model,
         "created_at": optimize::chrono_now(),
         "message": {"role": "assistant", "content": ""},
@@ -1191,7 +1195,8 @@ fn ollama_facade_stream(payload: &serde_json::Value, stream: &mut TcpStream) -> 
         "done": true,
         "done_reason": "stop",
     }));
-    let _ = stream.flush();
+    let _ = write_chunked(stream, done_line.as_bytes());
+    let _ = finish_chunked(stream);
     answered
 }
 
@@ -1566,7 +1571,7 @@ fn app_root() -> PathBuf {
     }
     let exe_dir = env::current_exe()
         .ok()
-        .map(|p| p.parent().unwrap().to_path_buf())
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_default();
     if let Some(root) = exe_dir.parent() {
         if root.join("Nue").join("runtime").is_dir()
@@ -1594,7 +1599,7 @@ fn nue_app_dir() -> PathBuf {
 fn rust_exe(name: &str) -> PathBuf {
     let exe_dir = env::current_exe()
         .ok()
-        .map(|p| p.parent().unwrap().to_path_buf())
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_default();
     let beside = exe_dir.join(format!("{name}.exe"));
     if beside.is_file() {
@@ -2385,7 +2390,7 @@ struct CachedSkill {
 }
 
 static SKILLS_CACHE: OnceLock<std::sync::Mutex<(Instant, Vec<CachedSkill>)>> = OnceLock::new();
-static PROFILE_NOTE_CACHE: OnceLock<std::sync::Mutex<(Instant, String)>> = OnceLock::new();
+static PROFILE_NOTE_CACHE: OnceLock<std::sync::Mutex<(Instant, Option<String>, Option<String>)>> = OnceLock::new();
 
 fn invalidate_skills_cache() {
     if let Some(cell) = SKILLS_CACHE.get() {
@@ -2398,7 +2403,7 @@ fn invalidate_skills_cache() {
 fn invalidate_profile_cache() {
     if let Some(cell) = PROFILE_NOTE_CACHE.get() {
         if let Ok(mut g) = cell.lock() {
-            *g = (Instant::now() - Duration::from_secs(300), String::new());
+            *g = (Instant::now() - Duration::from_secs(300), None, None);
         }
     }
 }
@@ -2826,7 +2831,6 @@ and no Markdown asterisks."
             "content": source_text
         }
     ]);
-    let client = net::client();
     for &model_name in &[ONLINE_FAST_MODEL, ONLINE_MODEL, ONLINE_FALLBACK_MODEL] {
         let body = json!({
             "model": model_name,
@@ -2838,14 +2842,7 @@ and no Markdown asterisks."
             "chat_template_kwargs": {"enable_thinking": false},
             "stream": true,
         });
-        let Ok(resp) = client
-            .post(online_url())
-            .timeout(Duration::from_secs(60))
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-            .json(&body)
-            .send()
-        else {
+        let Ok(resp) = send_kilo_post(&body, "text/event-stream", 60) else {
             continue;
         };
         if !resp.status().is_success() {
@@ -2934,8 +2931,15 @@ fn language_display_name(code: &str) -> &'static str {
 
 fn profile_dynamic_note(for_online: bool) -> String {
     let cell = PROFILE_NOTE_CACHE.get_or_init(|| {
-        std::sync::Mutex::new((Instant::now() - Duration::from_secs(300), String::new()))
+        std::sync::Mutex::new((Instant::now() - Duration::from_secs(300), None, None))
     });
+    if let Ok(g) = cell.lock() {
+        if g.0.elapsed() < Duration::from_secs(10) {
+            if let Some(ref cached) = if for_online { &g.1 } else { &g.2 } {
+                return cached.clone();
+            }
+        }
+    }
     let prof = load_profile();
     let mut notes = Vec::new();
     let nickname = prof.get("nickname").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -2962,7 +2966,16 @@ fn profile_dynamic_note(for_online: bool) -> String {
     }
     let fresh = notes.join(" ");
     if let Ok(mut g) = cell.lock() {
-        *g = (Instant::now(), fresh.clone());
+        if g.0.elapsed() >= Duration::from_secs(10) {
+            g.1 = None;
+            g.2 = None;
+        }
+        g.0 = Instant::now();
+        if for_online {
+            g.1 = Some(fresh.clone());
+        } else {
+            g.2 = Some(fresh.clone());
+        }
     }
     fresh
 }
@@ -3219,7 +3232,6 @@ pub(crate) fn online_chat_fast(
         ]
     };
 
-    let client = net::client();
     let mut last_err = String::from("no online model responded");
     for &model_name in candidates {
         let mut body = build_online_payload(messages, max_tokens, false, false);
@@ -3295,7 +3307,6 @@ fn online_chat_stream_model(
     timeout_secs: u64,
     sink: &mut dyn FnMut(&str),
 ) -> Option<String> {
-    let client = net::client();
     let mut body = build_online_payload(messages, max_tokens, false, true);
     body["model"] = json!(model_name);
     if model_name == ONLINE_NUE_ACTION_MODEL {
@@ -3657,7 +3668,6 @@ fn online_chat_stream_once_model(
     if net::enforce_api_budget().is_err() {
         return None;
     }
-    let client = net::client();
     let body = build_online_payload_for_model(model_name, messages, max_tokens, deep_think, true);
     let is_vision_try = openai_compat::messages_have_image_url(messages);
     let is_code_try = !is_vision_try && is_coding_request(messages);
@@ -4254,6 +4264,51 @@ fn strip_thinking(text: &str) -> String {
 // local model's answer into that stream, chunk by chunk, so the text appears
 // as it is written instead of all at once when the model is finished.
 
+/// Write one atomic HTTP/1.1 chunked-transfer frame in a single `write_all`.
+pub(crate) fn write_chunked(stream: &mut TcpStream, data: &[u8]) -> std::io::Result<()> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    let prefix = format!("{:x}\r\n", data.len());
+    let mut pkt = Vec::with_capacity(prefix.len() + data.len() + 2);
+    pkt.extend_from_slice(prefix.as_bytes());
+    pkt.extend_from_slice(data);
+    pkt.extend_from_slice(b"\r\n");
+    stream.write_all(&pkt)?;
+    stream.flush()
+}
+
+/// Write the terminating HTTP/1.1 zero-length chunk so clients finish immediately
+/// without waiting for TCP FIN.
+pub(crate) fn finish_chunked(stream: &mut TcpStream) -> std::io::Result<()> {
+    stream.write_all(b"0\r\n\r\n")?;
+    stream.flush()
+}
+
+/// Coalesce a single-shot SSE response (headers + chunk + done) into ONE `write_all`
+/// with `Content-Length` so fast replies finish in <1ms even on Windows 11 Build 26300.
+fn write_sse_single_shot(
+    stream: &mut TcpStream,
+    cors_origin: Option<&str>,
+    content: &str,
+    model_id: &str,
+) -> std::io::Result<()> {
+    let body = format!(
+        "data: {}\n\nevent: done\ndata: {}\n\n",
+        json!({"role": "assistant", "content": content}),
+        json!({"done": true, "model": model_id})
+    );
+    write_simple_response(
+        stream,
+        200,
+        "OK",
+        "text/event-stream",
+        body.as_bytes(),
+        cors_origin,
+    );
+    Ok(())
+}
+
 // The header the UI expects for an event stream.
 fn sse_head(stream: &mut TcpStream, cors_origin: Option<&str>) -> std::io::Result<()> {
     let cors = match cors_origin {
@@ -4261,7 +4316,7 @@ fn sse_head(stream: &mut TcpStream, cors_origin: Option<&str>) -> std::io::Resul
         None => String::new(),
     };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n{cors}\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n{cors}\r\n"
     );
     stream.write_all(head.as_bytes())?;
     stream.flush()
@@ -4270,8 +4325,7 @@ fn sse_head(stream: &mut TcpStream, cors_origin: Option<&str>) -> std::io::Resul
 // One assistant chunk as an SSE data event.
 fn sse_chunk(stream: &mut TcpStream, content: &str) -> std::io::Result<()> {
     let line = format!("data: {}\n\n", json!({"role": "assistant", "content": content}));
-    stream.write_all(line.as_bytes())?;
-    stream.flush()
+    write_chunked(stream, line.as_bytes())
 }
 
 // One assistant chunk as the newline separated JSON the bar reads.
@@ -4287,15 +4341,14 @@ fn ndjson_chunk(stream: &mut TcpStream, model: &str, content: &str) -> std::io::
             "done_reason": "",
         })
     );
-    stream.write_all(line.as_bytes())?;
-    stream.flush()
+    write_chunked(stream, line.as_bytes())
 }
 
 // The terminating event the UI waits for.
 fn sse_done(stream: &mut TcpStream, model_id: &str) -> std::io::Result<()> {
     let line = format!("event: done\ndata: {}\n\n", json!({"done": true, "model": model_id}));
-    stream.write_all(line.as_bytes())?;
-    stream.flush()
+    write_chunked(stream, line.as_bytes())?;
+    finish_chunked(stream)
 }
 
 /// Keeps `<think>...</think>` blocks out of a streamed answer and turns plain
@@ -4695,17 +4748,14 @@ fn chat_sse(
     let mut user_text = extract_user_text(&messages);
     let local_model_id = persona_for_model(&model).0.to_string();
 
-    sse_head(stream, cors_origin)?;
-
-    // Picture / chart requests are handled directly by the engine.
-    if let Some(picture) = images::handle(&user_text) {
-        let _ = sse_chunk(stream, &picture);
-        let _ = sse_done(stream, &local_model_id);
-        return Ok(());
+    // Picture / chart requests are handled directly by the engine (single-write SSE).
+    if let Some(picture) = images::handle(&user_text, offline_only) {
+        return write_sse_single_shot(stream, cors_origin, &picture, &local_model_id);
     }
 
     if !force_local {
         if is_full_optimization_request(&user_text) {
+            sse_head(stream, cors_origin)?;
             let allow_risky = payload
                 .get("allow_risky")
                 .and_then(|v| v.as_bool())
@@ -4716,9 +4766,7 @@ fn chat_sse(
         let mut ran_custom_prompt = false;
         match cowork::try_fast_dispatch(&user_text, workspace_opt.as_deref()) {
             Some(cowork::FastDispatch::Answered(answer)) => {
-                let _ = sse_chunk(stream, &answer);
-                let _ = sse_done(stream, &local_model_id);
-                return Ok(());
+                return write_sse_single_shot(stream, cors_origin, &answer, &local_model_id);
             }
             Some(cowork::FastDispatch::RunPrompt(prompt)) => {
                 messages = replace_last_user_text(&messages, &prompt);
@@ -4729,9 +4777,11 @@ fn chat_sse(
         }
 
         if !ran_custom_prompt && cowork::looks_like_cowork_goal(&user_text) {
-            return cowork::run_agent_sse(payload, stream, cors_origin, false);
+            return cowork::run_agent_sse(payload, stream, cors_origin, true);
         }
     }
+
+    sse_head(stream, cors_origin)?;
 
     // Live web grounding ONLY when online and egress is permitted.
     let live = if online && (wants_search || context::needs_live_context(&user_text)) {
@@ -5361,9 +5411,11 @@ fn handle_request(
         ("POST", "/api/shutdown") => {
             let force = raw_path.contains("force=1");
             if !force && is_nue_running() {
-                (200, "application/json".to_string(), serde_json::to_vec(&json!({"ok": true, "kept_alive": true})).unwrap())
+                (200, "application/json".to_string(), serde_json::to_vec(&json!({"ok": true, "kept_alive": true})).unwrap_or_else(|_| b"{}".to_vec()))
             } else {
-                net::clear_session_token();
+                if OWNS_API_PORT.load(Ordering::SeqCst) {
+                    net::clear_session_token();
+                }
                 thread::spawn(move || {
                     thread::sleep(Duration::from_millis(60));
                     if force {
@@ -5478,7 +5530,6 @@ fn handle_request(
                 && net::enforce_api_budget().is_ok();
 
             if can_use_online {
-                let client = net::client();
                 for &model_name in &[
                     ONLINE_FAST_MODEL,
                     ONLINE_FALLBACK_MODEL_2,
@@ -5494,14 +5545,7 @@ fn handle_request(
                         "reasoning": {"effort": "low"},
                         "stream": false,
                     });
-                    let Ok(resp) = client
-                        .post(online_url())
-                        .timeout(Duration::from_secs(20))
-                        .header("Content-Type", "application/json")
-                        .header("Accept", "application/json")
-                        .json(&req_body)
-                        .send()
-                    else {
+                    let Ok(resp) = send_kilo_post(&req_body, "application/json", 20) else {
                         continue;
                     };
                     if !resp.status().is_success() {
@@ -5952,7 +5996,7 @@ fn handle_request(
             // the online brain nor the local model is asked to turn it into a
             // paragraph of text.
             let mut handled_direct = false;
-            if let Some(picture) = images::handle(&user_text) {
+            if let Some(picture) = images::handle(&user_text, offline_only) {
                 text = picture;
                 handled_direct = true;
                 log_debug("chat: image request handled");
@@ -6241,9 +6285,10 @@ fn handle_request(
             (200, "application/json".to_string(), serde_json::to_vec(&result).unwrap())
         }
         ("GET", "/spotify/callback") => {
-            // Spotify sends the user back here with the code.
+            // Spotify sends the user back here with the code + CSRF state.
             let query = raw_path.split_once('?').map(|(_, q)| q.to_string()).unwrap_or_default();
             let mut code = String::new();
+            let mut state = String::new();
             let mut error = String::new();
             for pair in query.split('&') {
                 let (key, value) = match pair.split_once('=') {
@@ -6253,6 +6298,7 @@ fn handle_request(
                 let value = percent_decode(value);
                 match key {
                     "code" => code = value,
+                    "state" => state = value,
                     "error" => error = value,
                     _ => {}
                 }
@@ -6264,7 +6310,7 @@ fn handle_request(
                     false,
                 )
             } else {
-                match spotify::exchange_code(&code) {
+                match spotify::exchange_code(&code, &state) {
                     Ok(m) => ("Spotify is connected", m, true),
                     Err(e) => ("Spotify did not connect", e, false),
                 }
@@ -6425,10 +6471,14 @@ fn write_simple_response(
         extra,
         cors
     );
-    let _ = stream.write_all(header.as_bytes());
+    // Coalesce status + headers + body into ONE single write_all to prevent
+    // Windows 11 Build 26300 loopback cwnd=0 split-write stalls.
+    let mut pkt = Vec::with_capacity(header.len() + body.len());
+    pkt.extend_from_slice(header.as_bytes());
     if !body.is_empty() {
-        let _ = stream.write_all(body);
+        pkt.extend_from_slice(body);
     }
+    let _ = stream.write_all(&pkt);
     let _ = stream.flush();
 }
 
@@ -6655,7 +6705,7 @@ fn handle_client(mut stream: TcpStream) {
                 None => String::new(),
             };
             let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n{}\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n{}\r\n",
                 cors
             );
             let _ = stream.write_all(head.as_bytes());
@@ -6717,34 +6767,79 @@ fn trim_process_working_set() {
     }
 }
 
+static OWNS_API_PORT: AtomicBool = AtomicBool::new(false);
+const MAX_API_CONNS: usize = 64;
+
+fn existing_engine_healthy(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = s.set_write_timeout(Some(Duration::from_millis(800)));
+    let req = format!(
+        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if s.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 256];
+    match s.read(&mut buf) {
+        Ok(n) if n > 0 => {
+            let head = String::from_utf8_lossy(&buf[..n]);
+            head.starts_with("HTTP/1.1 200") && head.contains("\"ok\"")
+        }
+        _ => false,
+    }
+}
+
 fn main() {
     // Nothing this engine starts may inherit our stdout, or the pipe the
     // bar reads from never reaches the end of its file.
     install_panic_hook();
     uninherit_std_handles();
-    init_api_token();
     sync_config_offline_flag();
     let args: Vec<String> = env::args().collect();
 
-    // If launched by Nue.exe via NEXUS_LLAMA_SERVER (`--port <P> ...`), serve
-    // the built-in brain bridge directly inside THIS process (zero nue_brain.exe!).
+    // If launched by Nue.exe via NEXUS_LLAMA_SERVER (`--port <P> ...`), serve ONLY
+    // the built-in brain bridge inside THIS process without touching `:9332` or
+    // `engine_session.bin` so Arch and Nue never collide or kill each other.
     let bridge_cli = brain_bridge::parse_bridge_cli(&args);
     let managed_by_host = env::var("ARCH_MANAGED").as_deref() == Ok("1") || bridge_cli.is_some();
-    if let Some(cli) = bridge_cli.clone() {
-        brain_bridge::spawn_bridge_listener(cli);
-    }
 
-    let port: u16 = if bridge_cli.is_some() {
-        API_PORT
+    let (bridge_listener_opt, api_listener_opt) = if let Some(ref cli) = bridge_cli {
+        match brain_bridge::bind_bridge_listener(cli) {
+            Ok(l) => (Some((l, cli.alias.clone())), None),
+            Err(e) => {
+                log_debug(&e);
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
     } else {
-        args.get(1)
+        let port: u16 = args
+            .get(1)
             .and_then(|p| p.parse().ok())
-            .unwrap_or(API_PORT)
+            .unwrap_or(API_PORT);
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(l) => {
+                OWNS_API_PORT.store(true, Ordering::SeqCst);
+                init_api_token();
+                (None, Some(l))
+            }
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::AddrInUse && existing_engine_healthy(port) {
+                    log_debug(&format!(
+                        "nue_engine: verified healthy instance already on 127.0.0.1:{port}; exiting cleanly"
+                    ));
+                    std::process::exit(0);
+                }
+                log_debug(&format!("nue_engine: failed to bind 127.0.0.1:{port}: {e}"));
+                eprintln!("nue_engine: failed to bind 127.0.0.1:{port}: {e}");
+                std::process::exit(1);
+            }
+        }
     };
-    let listener_opt = TcpListener::bind(format!("127.0.0.1:{}", port)).ok();
-    if listener_opt.is_none() && bridge_cli.is_none() {
-        std::process::exit(0);
-    }
 
     // Pre-probe online gateway reachability in the background so /api/config
     // and the first chat never block on DNS/TCP probing.
@@ -6767,7 +6862,9 @@ fn main() {
                 } else {
                     absent_ticks += 1;
                     if absent_ticks >= 2 {
-                        net::clear_session_token();
+                        if OWNS_API_PORT.load(Ordering::SeqCst) {
+                            net::clear_session_token();
+                        }
                         terminate_spawned_helpers_now();
                         std::process::exit(0);
                     }
@@ -6825,17 +6922,37 @@ fn main() {
         }
     });
 
-    if let Some(listener) = listener_opt {
+    if let Some((bridge_listener, alias)) = bridge_listener_opt {
+        brain_bridge::serve_bridge_listener(bridge_listener, alias);
+    } else if let Some(listener) = api_listener_opt {
+        let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for stream in listener.incoming() {
-            if let Ok(s) = stream {
+            if let Ok(mut s) = stream {
+                let prev = active.fetch_add(1, Ordering::AcqRel);
+                if prev >= MAX_API_CONNS {
+                    active.fetch_sub(1, Ordering::AcqRel);
+                    write_simple_response(
+                        &mut s,
+                        503,
+                        "Service Unavailable",
+                        "application/json",
+                        b"{\"error\":\"server busy\"}",
+                        None,
+                    );
+                    continue;
+                }
+                let counter = std::sync::Arc::clone(&active);
                 thread::spawn(move || {
+                    struct Guard(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+                    impl Drop for Guard {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, Ordering::AcqRel);
+                        }
+                    }
+                    let _guard = Guard(counter);
                     handle_client(s);
                 });
             }
-        }
-    } else {
-        loop {
-            thread::sleep(Duration::from_secs(60));
         }
     }
 }

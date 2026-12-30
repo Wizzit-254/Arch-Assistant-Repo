@@ -241,7 +241,13 @@ fn save_memory(store: &MemoryStore) {
     let _ = fs::create_dir_all(&dir);
     let path = memory_file_path();
     if let Ok(json) = serde_json::to_string_pretty(store) {
-        let _ = fs::write(&path, json);
+        let tmp = path.with_file_name(format!(".long_term.json.tmp.{}", std::process::id()));
+        if fs::write(&tmp, &json).is_ok() {
+            if fs::rename(&tmp, &path).is_err() {
+                let _ = fs::remove_file(&tmp);
+                let _ = fs::write(&path, &json);
+            }
+        }
     }
 }
 
@@ -262,7 +268,7 @@ fn remember_fact(text: &str, kind: &str) -> MemoryResponse {
         };
     }
 
-    let _lock = MEMORY_LOCK.lock().unwrap();
+    let _lock = MEMORY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut mem = load_memory();
     let low = text.to_lowercase();
 
@@ -306,7 +312,7 @@ fn forget_fact(text: &str) -> MemoryResponse {
             facts: None,
         };
     }
-    let _lock = MEMORY_LOCK.lock().unwrap();
+    let _lock = MEMORY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut mem = load_memory();
     let before = mem.facts.len();
     mem.facts.retain(|f| f.text.trim().to_lowercase() != low);

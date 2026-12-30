@@ -213,7 +213,7 @@ fn picture_prompt(text: &str) -> String {
 ///
 /// Returns `None` when the request is not about a picture at all, so the
 /// caller can pass it on to the brain.
-pub fn handle(text: &str) -> Option<String> {
+pub fn handle(text: &str, offline_only: bool) -> Option<String> {
     let t = text.trim();
     if t.is_empty() || t.len() > 2000 {
         return None;
@@ -230,7 +230,7 @@ pub fn handle(text: &str) -> Option<String> {
             || lower.contains("show me")
             || looks_like_image_url(&url);
         if asked_for_picture {
-            return Some(match fetch(&url) {
+            return Some(match fetch(&url, offline_only) {
                 Ok((data_url, source)) => format!(
                     "![Picture fetched from the web]({})\n\n**Source:** {}\n\nI pulled that picture down from {} and put it right here.",
                     data_url, source, source
@@ -258,7 +258,7 @@ pub fn handle(text: &str) -> Option<String> {
         if prompt.is_empty() {
             return Some("Tell me what the picture should show and I will draw it.".to_string());
         }
-        return Some(match generate(&prompt) {
+        return Some(match generate(&prompt, offline_only) {
             Ok((data_url, offline)) => {
                 if offline {
                     format!(
@@ -283,10 +283,111 @@ pub fn handle(text: &str) -> Option<String> {
 // fetching
 // ─────────────────────────────────────────────────────────────────────────────
 
+const MAX_IMAGE_BYTES: usize = 12 * 1024 * 1024;
+
+fn is_forbidden_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64)
+                || oct[0] == 0
+                || oct[0] >= 240
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_forbidden_ip(std::net::IpAddr::V4(v4));
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00
+                || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Validate a remote image URL against SSRF (blocks non-HTTP(S), credentials,
+/// localhost/internal hostnames, and loopback/private/link-local/metadata IPs).
+fn validate_public_image_url(raw: &str, resolve_dns: bool) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(raw.trim()).map_err(|_| "that web address is not valid".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("only http and https picture links are supported".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("links with embedded credentials are not allowed".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "that link does not name a host".to_string())?
+        .to_ascii_lowercase();
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare == "localhost"
+        || bare.ends_with(".localhost")
+        || bare.ends_with(".local")
+        || bare.ends_with(".internal")
+    {
+        return Err("private or local network links cannot be fetched".to_string());
+    }
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        if is_forbidden_ip(ip) {
+            return Err("private or local network links cannot be fetched".to_string());
+        }
+    } else if resolve_dns {
+        use std::net::ToSocketAddrs;
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        let addrs = (bare, port)
+            .to_socket_addrs()
+            .map_err(|_| "the picture host could not be resolved".to_string())?;
+        let mut saw_any = false;
+        for addr in addrs {
+            saw_any = true;
+            if is_forbidden_ip(addr.ip()) {
+                return Err("private or local network links cannot be fetched".to_string());
+            }
+        }
+        if !saw_any {
+            return Err("the picture host could not be resolved".to_string());
+        }
+    }
+    Ok(parsed)
+}
+
+fn ssrf_safe_image_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 4 {
+                    return attempt.error("too many redirects");
+                }
+                match validate_public_image_url(attempt.url().as_str(), true) {
+                    Ok(_) => attempt.follow(),
+                    Err(e) => attempt.error(e),
+                }
+            }))
+            .build()
+            .unwrap_or_else(|_| reqwest::blocking::Client::new())
+    })
+}
+
 /// Download a picture and return it as a data URL plus the address it came from.
-fn fetch(url: &str) -> Result<(String, String), String> {
-    let resp = crate::net::client()
-        .get(url)
+fn fetch(url: &str, offline_only: bool) -> Result<(String, String), String> {
+    if let Err(e) = crate::net::check_egress(url, offline_only) {
+        return Err(e.to_string());
+    }
+    let validated = validate_public_image_url(url, true)?;
+    let resp = ssrf_safe_image_client()
+        .get(validated.as_str())
         .timeout(Duration::from_secs(20))
         .header("User-Agent", "Arch-Nue-Assistant/2.0")
         .send()
@@ -317,18 +418,25 @@ fn fetch(url: &str) -> Result<(String, String), String> {
         }
         return Err(format!("that link is a {} file, not a picture", content_type));
     }
+    if let Some(cl) = resp.content_length() {
+        if cl > MAX_IMAGE_BYTES as u64 {
+            return Err("that picture is too large to load".to_string());
+        }
+    }
 
-    let bytes = resp
-        .bytes()
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    resp.take((MAX_IMAGE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("the picture could not be read ({})", e))?;
     if bytes.is_empty() {
         return Err("the server sent an empty file".to_string());
     }
-    if bytes.len() > 12 * 1024 * 1024 {
+    if bytes.len() > MAX_IMAGE_BYTES {
         return Err("that picture is too large to load".to_string());
     }
 
-    Ok((format!("data:{};base64,{}", content_type, b64(&bytes)), url.to_string()))
+    Ok((format!("data:{};base64,{}", content_type, b64(&bytes)), validated.to_string()))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -339,7 +447,7 @@ fn fetch(url: &str) -> Result<(String, String), String> {
 ///
 /// The online image model does the work when there is a connection. Without
 /// one the engine draws its own abstract poster instead of failing.
-fn generate(prompt: &str) -> Result<(String, bool), String> {
+fn generate(prompt: &str, offline_only: bool) -> Result<(String, bool), String> {
     let prompt = prompt.trim();
     if prompt.is_empty() {
         return Err("tell me what the picture should show".to_string());
@@ -350,6 +458,10 @@ fn generate(prompt: &str) -> Result<(String, bool), String> {
         url_encode(prompt),
         seed % 100_000_000
     );
+
+    if crate::net::check_egress(&url, offline_only).is_err() {
+        return Ok((offline_poster(prompt, seed), true));
+    }
 
     match crate::net::client()
         .get(&url)
@@ -699,10 +811,11 @@ const W: f64 = 760.0;
 const H: f64 = 460.0;
 
 fn frame(title: &str) -> String {
+    let cx = W / 2.0;
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{W}\" height=\"{H}\" viewBox=\"0 0 {W} {H}\">\
 <rect width=\"{W}\" height=\"{H}\" fill=\"#14161a\"/>\
-<text x=\"{W}/2\" y=\"36\" font-family=\"Segoe UI,Arial,sans-serif\" font-size=\"21\" font-weight=\"600\" fill=\"#e8eaed\" text-anchor=\"middle\">{}</text>",
+<text x=\"{cx}\" y=\"36\" font-family=\"Segoe UI,Arial,sans-serif\" font-size=\"21\" font-weight=\"600\" fill=\"#e8eaed\" text-anchor=\"middle\">{}</text>",
         xml_escape(title)
     )
 }
@@ -971,5 +1084,39 @@ mod tests {
     fn a_chart_is_drawn() {
         let svg = chart("bar chart of scores: 4, 8, 15").expect("chart");
         assert!(svg.starts_with("data:image/svg+xml;base64,"));
+        let head = frame("Scores");
+        assert!(head.contains("x=\"380\""), "expected numeric SVG x coordinate, got: {head}");
+        assert!(!head.contains("{W}/2") && !head.contains("760/2"));
+    }
+
+    #[test]
+    fn ssrf_guard_blocks_private_loopback_and_metadata_urls() {
+        for bad in [
+            "http://127.0.0.1:9332/api/config",
+            "http://localhost/image.png",
+            "http://[::1]:9332/api/config",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/secret.png",
+            "http://192.168.1.5/cam.jpg",
+            "http://172.16.0.1/int.png",
+            "http://100.64.0.1/cgnat.png",
+            "https://user:pass@example.com/a.png",
+            "file:///C:/Windows/win.ini",
+        ] {
+            assert!(
+                validate_public_image_url(bad, false).is_err(),
+                "SSRF guard should reject {bad}"
+            );
+        }
+        assert!(validate_public_image_url("https://example.com/pic.png", false).is_ok());
+    }
+
+    #[test]
+    fn offline_mode_blocks_remote_fetch_and_renders_offline_poster() {
+        let fetched = fetch("https://example.com/pic.png", true);
+        assert!(fetched.is_err());
+        let (data_url, used_offline) = generate("sunset mountain", true).expect("offline poster");
+        assert!(used_offline);
+        assert!(data_url.starts_with("data:image/svg+xml;base64,"));
     }
 }

@@ -196,6 +196,18 @@ mod dpapi {
         ) -> i32;
     }
 
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    fn volatile_zero(buf: &mut [u8]) {
+        for b in buf.iter_mut() {
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+
     #[repr(C)]
     pub struct DataBlob {
         pub cb_data: u32,
@@ -222,10 +234,11 @@ mod dpapi {
                 0x01,
                 &mut output,
             );
-            if ok == 0 {
+            if ok == 0 || output.pb_data.is_null() {
                 return None;
             }
             let out = std::slice::from_raw_parts(output.pb_data, output.cb_data as usize).to_vec();
+            LocalFree(output.pb_data as *mut c_void);
             Some(out)
         }
     }
@@ -241,19 +254,29 @@ mod dpapi {
                 cb_data: 0,
                 pb_data: std::ptr::null_mut(),
             };
+            let mut desc: *mut u16 = std::ptr::null_mut();
             let ok = CryptUnprotectData(
                 &input,
-                std::ptr::null_mut(),
+                &mut desc,
                 std::ptr::null(),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 0x01,
                 &mut output,
             );
-            if ok == 0 {
+            if ok == 0 || output.pb_data.is_null() {
+                if !desc.is_null() {
+                    LocalFree(desc as *mut c_void);
+                }
                 return None;
             }
-            let out = std::slice::from_raw_parts(output.pb_data, output.cb_data as usize).to_vec();
+            let slice = std::slice::from_raw_parts_mut(output.pb_data, output.cb_data as usize);
+            let out = slice.to_vec();
+            volatile_zero(slice);
+            LocalFree(output.pb_data as *mut c_void);
+            if !desc.is_null() {
+                LocalFree(desc as *mut c_void);
+            }
             Some(out)
         }
     }
@@ -367,6 +390,7 @@ impl Api {
     /// A GET with the token.
     fn get(&self, token: &str, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
         let url = self.url(path, query);
+        crate::net::check_egress(&url, false).map_err(|e| e.to_string())?;
         let response = self
             .client
             .get(&url)
@@ -391,6 +415,7 @@ impl Api {
         body: Option<Value>,
     ) -> Result<Value, String> {
         let url = self.url(path, query);
+        crate::net::check_egress(&url, false).map_err(|e| e.to_string())?;
         let mut request = self.client.request(method, &url).bearer_auth(token);
         if let Some(body) = body {
             request = request.json(&body);
@@ -451,9 +476,11 @@ pub fn access_token() -> Result<String, String> {
 
 /// Ask Spotify for a new token with the refresh token.
 fn refresh(config: &Config, refresh_token: &str) -> Result<Token, String> {
+    let token_url = "https://accounts.spotify.com/api/token";
+    crate::net::check_egress(token_url, false).map_err(|e| e.to_string())?;
     let basic = base64_encode(format!("{}:{}", config.client_id, config.client_secret).as_bytes());
     let response = api_client()
-        .post("https://accounts.spotify.com/api/token")
+        .post(token_url)
         .header("Authorization", format!("Basic {basic}"))
         .form(&[("grant_type", "refresh_token"), ("refresh_token", refresh_token)])
         .send()
@@ -512,6 +539,19 @@ fn base64_encode(data: &[u8]) -> String {
 // Signing in
 // ─────────────────────────────────────────────────────────────────────────
 
+fn constant_time_eq_str(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() || ab.is_empty() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// The address the user has to open to give Nue permission.
 pub fn authorize_url() -> Result<String, String> {
     let config = config();
@@ -521,30 +561,50 @@ pub fn authorize_url() -> Result<String, String> {
                 .to_string(),
         );
     }
-    // PKCE: the code is tied to this secret, so nobody else can use it.
+    // PKCE + random OAuth CSRF state bound together until callback completes.
     let verifier = random_text(64);
+    let state = random_text(32);
     let challenge = base64_url(&Sha256::digest(verifier.as_bytes()));
     let scope = SCOPES.replace(' ', "+");
     let url = format!(
-        "https://accounts.spotify.com/authorize?response_type=code&client_id={}&scope={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state=nue",
+        "https://accounts.spotify.com/authorize?response_type=code&client_id={}&scope={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state={}",
         crate::browser::urlencode(&config.client_id),
         scope,
         crate::browser::urlencode(&config.redirect_uri),
-        challenge
+        challenge,
+        crate::browser::urlencode(&state)
     );
-    // The verifier is kept until the callback comes back.
+    // Keep verifier + CSRF state until callback returns.
     let path = config_path().with_extension("pkce");
-    let _ = fs::write(path, verifier);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let blob = json!({"verifier": verifier, "state": state}).to_string();
+    let _ = fs::write(path, blob);
     Ok(url)
 }
 
-/// Trade the code Spotify sent back for a token.
-pub fn exchange_code(code: &str) -> Result<String, String> {
+/// Trade the code Spotify sent back for a token after verifying OAuth CSRF state.
+pub fn exchange_code(code: &str, returned_state: &str) -> Result<String, String> {
+    let token_url = "https://accounts.spotify.com/api/token";
+    crate::net::check_egress(token_url, false).map_err(|e| e.to_string())?;
     let config = config();
     if !config.ready() {
         return Err("Spotify is not set up yet.".to_string());
     }
-    let verifier = fs::read_to_string(config_path().with_extension("pkce")).unwrap_or_default();
+    let pkce_raw = fs::read_to_string(config_path().with_extension("pkce")).unwrap_or_default();
+    let (verifier, expected_state) = if let Ok(v) = serde_json::from_str::<Value>(&pkce_raw) {
+        (
+            v.get("verifier").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+            v.get("state").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        )
+    } else {
+        (pkce_raw.trim().to_string(), String::new())
+    };
+    if expected_state.is_empty() || !constant_time_eq_str(&expected_state, returned_state.trim()) {
+        let _ = fs::remove_file(config_path().with_extension("pkce"));
+        return Err("Spotify sign-in state check failed. Please start Spotify sign-in again.".to_string());
+    }
     let basic = base64_encode(format!("{}:{}", config.client_id, config.client_secret).as_bytes());
     let mut form = vec![
         ("grant_type", "authorization_code".to_string()),
@@ -555,7 +615,7 @@ pub fn exchange_code(code: &str) -> Result<String, String> {
         form.push(("code_verifier", verifier.trim().to_string()));
     }
     let response = api_client()
-        .post("https://accounts.spotify.com/api/token")
+        .post(token_url)
         .header("Authorization", format!("Basic {basic}"))
         .form(&form)
         .send()

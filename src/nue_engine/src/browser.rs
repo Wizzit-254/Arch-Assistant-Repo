@@ -127,19 +127,25 @@ fn sha1(data: &[u8]) -> [u8; 20] {
 }
 
 /// Some bytes that are different every time.
+const MAX_CDP_HTTP_BYTES: usize = 16 * 1024 * 1024;
+const MAX_WS_FRAME_BYTES: usize = 32 * 1024 * 1024;
+
 fn nonce(len: usize) -> Vec<u8> {
+    let mut out = vec![0u8; len];
+    if getrandom::getrandom(&mut out).is_ok() {
+        return out;
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
     let mut state = now ^ (std::process::id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let mut out = Vec::with_capacity(len);
-    for _ in 0..len {
-        // xorshift64
+    for b in out.iter_mut() {
+        // xorshift64 fallback
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
-        out.push((state & 0xff) as u8);
+        *b = (state & 0xff) as u8;
     }
     out
 }
@@ -201,10 +207,18 @@ fn http_request(port: u16, method: &str, path: &str, timeout: Duration) -> Optio
     let mut body = raw[head_end..].to_vec();
     match length {
         Some(n) => {
+            if n > MAX_CDP_HTTP_BYTES {
+                return None;
+            }
             while body.len() < n {
                 match stream.read(&mut buf) {
                     Ok(0) => break,
-                    Ok(got) => body.extend_from_slice(&buf[..got]),
+                    Ok(got) => {
+                        body.extend_from_slice(&buf[..got]);
+                        if body.len() > MAX_CDP_HTTP_BYTES {
+                            return None;
+                        }
+                    }
                     Err(_) => break,
                 }
             }
@@ -217,7 +231,12 @@ fn http_request(port: u16, method: &str, path: &str, timeout: Duration) -> Optio
                 loop {
                     match stream.read(&mut buf) {
                         Ok(0) => break,
-                        Ok(got) => body.extend_from_slice(&buf[..got]),
+                        Ok(got) => {
+                            body.extend_from_slice(&buf[..got]);
+                            if body.len() > MAX_CDP_HTTP_BYTES {
+                                return None;
+                            }
+                        }
                         Err(_) => break,
                     }
                 }
@@ -264,7 +283,7 @@ pub(crate) struct Ws {
 }
 
 impl Ws {
-    /// Open a connection to a ws:// URL.
+    /// Open a connection to a loopback `ws://` CDP URL only.
     pub(crate) fn connect(url: &str, timeout: Duration) -> Option<Ws> {
         let rest = url.strip_prefix("ws://")?;
         let (host_port, path) = match rest.find('/') {
@@ -275,8 +294,19 @@ impl Ws {
             Some((h, p)) => (h.to_string(), p.parse::<u16>().ok()?),
             None => (host_port.to_string(), 80),
         };
+        // Security: restrict CDP WebSocket connections strictly to loopback hosts.
+        let bare_host = host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        let bind_ip = match bare_host.as_str() {
+            "127.0.0.1" | "localhost" => "127.0.0.1",
+            "::1" => "[::1]",
+            _ => return None,
+        };
         let mut stream = TcpStream::connect_timeout(
-            &format!("{}:{}", host, port).parse().ok()?,
+            &format!("{}:{}", bind_ip, port).parse().ok()?,
             timeout,
         )
         .ok()?;
@@ -369,7 +399,14 @@ impl Ws {
             } else if len == 127 {
                 let mut b = [0u8; 8];
                 self.read_exact(&mut b)?;
-                len = u64::from_be_bytes(b) as usize;
+                let raw_len = u64::from_be_bytes(b);
+                if raw_len > MAX_WS_FRAME_BYTES as u64 {
+                    return None;
+                }
+                len = raw_len as usize;
+            }
+            if len > MAX_WS_FRAME_BYTES || parts.len().saturating_add(len) > MAX_WS_FRAME_BYTES {
+                return None;
             }
             let mut mask = [0u8; 4];
             if masked {
@@ -1465,7 +1502,9 @@ pub fn dispatch(action: &str, params: &Value) -> Value {
                     .map(|d| d.as_secs())
                     .unwrap_or(0)
             );
-            let _ = fs::create_dir_all(PathBuf::from(&path).parent().unwrap().to_path_buf());
+            if let Some(parent) = PathBuf::from(&path).parent() {
+                let _ = fs::create_dir_all(parent);
+            }
             let _ = fs::write(&path, &bytes);
             json!({"ok": true, "url": url, "path": path, "bytes": bytes.len()})
         }
@@ -1864,10 +1903,14 @@ fn strip_search_qualifiers(raw: &str) -> String {
         " youtube",
         " yt",
     ] {
-        let low = s.to_lowercase();
+        // Use ASCII lowercasing so byte indices always match UTF-8 char boundaries in `s`.
+        let low = s.to_ascii_lowercase();
         if low.ends_with(suffix) && s.len() > suffix.len() {
-            s.truncate(s.len() - suffix.len());
-            s = s.trim().to_string();
+            let cut = s.len() - suffix.len();
+            if s.is_char_boundary(cut) {
+                s.truncate(cut);
+                s = s.trim().to_string();
+            }
         }
     }
     s.trim_matches(|c| c == '"' || c == '\'' || c == '.' || c == '?' || c == '!')
@@ -1877,7 +1920,8 @@ fn strip_search_qualifiers(raw: &str) -> String {
 
 /// Extract a search query from a clause like "search up a python tutorial in yt".
 fn extract_search_query(clause: &str) -> Option<String> {
-    let low = clause.trim().to_lowercase();
+    let trimmed = clause.trim();
+    let low = trimmed.to_ascii_lowercase();
     for prefix in [
         "search the web for ",
         "search google for ",
@@ -1897,8 +1941,8 @@ fn extract_search_query(clause: &str) -> Option<String> {
         "find ",
         "google ",
     ] {
-        if low.starts_with(prefix) {
-            let rest = &clause.trim()[prefix.len()..];
+        if low.starts_with(prefix) && trimmed.is_char_boundary(prefix.len()) {
+            let rest = &trimmed[prefix.len()..];
             let q = strip_search_qualifiers(rest);
             if !q.is_empty() {
                 return Some(q);
@@ -1914,15 +1958,15 @@ fn extract_search_query(clause: &str) -> Option<String> {
 /// "search up python tutorial on youtube",
 /// "open my browser and google rust tutorials".
 pub(crate) fn compound_search_intent(text: &str) -> Option<(String, Value)> {
-    let raw = text.trim();
+    let raw = text
+        .trim()
+        .trim_end_matches(|c| c == '?' || c == '.' || c == '!')
+        .trim();
     if raw.is_empty() {
         return None;
     }
-    let low = raw
-        .to_lowercase()
-        .trim_end_matches(|c| c == '?' || c == '.' || c == '!')
-        .trim()
-        .to_string();
+    // Use ASCII lowercasing so byte offsets in `low` are guaranteed valid UTF-8 indices in `raw`.
+    let low = raw.to_ascii_lowercase();
 
     let mentions_yt = low.contains("youtube")
         || low.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "yt");
@@ -1936,8 +1980,12 @@ pub(crate) fn compound_search_intent(text: &str) -> Option<(String, Value)> {
     // Check compound "open <browser/site> ... and [then] search ..."
     for sep in [" and then ", " then ", " and "] {
         if let Some(pos) = low.find(sep) {
+            let split_idx = pos + sep.len();
+            if !raw.is_char_boundary(split_idx) {
+                continue;
+            }
             let left = low[..pos].trim();
-            let right_orig = raw[pos + sep.len()..].trim();
+            let right_orig = raw[split_idx..].trim();
             let left_opens = left.starts_with("open ")
                 || left.starts_with("go to ")
                 || left.starts_with("launch ")

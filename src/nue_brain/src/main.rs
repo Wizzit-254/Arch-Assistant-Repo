@@ -16,6 +16,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -217,10 +218,12 @@ fn clamp_loopback_host(raw: &str) -> String {
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(trimmed);
     let clean = stripped.to_ascii_lowercase();
-    if is_loopback_name(&clean) {
-        clean
-    } else {
-        "127.0.0.1".to_string()
+    match clean.as_str() {
+        "::1" => "::1".to_string(),
+        // Normalize "localhost" to IPv4 loopback so Windows never binds [::1] only
+        // while callers connect to 127.0.0.1.
+        "127.0.0.1" | "localhost" => "127.0.0.1".to_string(),
+        _ => "127.0.0.1".to_string(),
     }
 }
 
@@ -476,13 +479,34 @@ fn format_openai_sse_done(model: &str, created: u64) -> String {
     format!("data: {payload}\n\ndata: [DONE]\n\n")
 }
 
+fn write_chunked(stream: &mut TcpStream, data: &[u8]) -> bool {
+    if data.is_empty() {
+        return true;
+    }
+    let prefix = format!("{:x}\r\n", data.len());
+    let mut pkt = Vec::with_capacity(prefix.len() + data.len() + 2);
+    pkt.extend_from_slice(prefix.as_bytes());
+    pkt.extend_from_slice(data);
+    pkt.extend_from_slice(b"\r\n");
+    if stream.write_all(&pkt).is_err() {
+        return false;
+    }
+    let _ = stream.flush();
+    true
+}
+
+fn finish_chunked(stream: &mut TcpStream) {
+    let _ = stream.write_all(b"0\r\n\r\n");
+    let _ = stream.flush();
+}
+
 fn write_sse_head(stream: &mut TcpStream, cors_origin: Option<&str>) {
     let cors = match cors_origin {
         Some(o) => format!("Access-Control-Allow-Origin: {o}\r\nVary: Origin\r\n"),
         None => String::new(),
     };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\n{cors}Connection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nX-Content-Type-Options: nosniff\r\n{cors}Connection: close\r\n\r\n"
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.flush();
@@ -494,7 +518,7 @@ fn write_ndjson_head(stream: &mut TcpStream, cors_origin: Option<&str>) {
         None => String::new(),
     };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\n{cors}Connection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nX-Content-Type-Options: nosniff\r\n{cors}Connection: close\r\n\r\n"
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.flush();
@@ -509,17 +533,13 @@ fn emit_openai_sse_chunk(
 ) -> bool {
     let chunk = format_openai_sse_chunk(model, content, created, *first);
     *first = false;
-    if out.write_all(chunk.as_bytes()).is_err() {
-        return false;
-    }
-    let _ = out.flush();
-    true
+    write_chunked(out, chunk.as_bytes())
 }
 
 fn emit_openai_sse_done(out: &mut TcpStream, model: &str, created: u64) {
     let done = format_openai_sse_done(model, created);
-    let _ = out.write_all(done.as_bytes());
-    let _ = out.flush();
+    let _ = write_chunked(out, done.as_bytes());
+    finish_chunked(out);
 }
 
 // ── HTTP helpers ──────────────────────────────────────────────────────────
@@ -614,10 +634,9 @@ fn proxy_openai_passthrough(
                         Ok(0) => break,
                         Ok(n) => {
                             wrote = true;
-                            if out.write_all(&buf[..n]).is_err() {
+                            if !write_chunked(out, &buf[..n]) {
                                 break;
                             }
-                            let _ = out.flush();
                         }
                         Err(_) => break,
                     }
@@ -627,6 +646,8 @@ fn proxy_openai_passthrough(
                     let mut first = true;
                     let _ = emit_openai_sse_chunk(out, requested, fallback_text, created, &mut first);
                     emit_openai_sse_done(out, requested, created);
+                } else {
+                    finish_chunked(out);
                 }
                 return;
             }
@@ -1326,11 +1347,11 @@ fn emit_chunk(out: &mut TcpStream, model: &str, content: &str, done: bool) -> bo
         "done_reason": if done { "stop" } else { "" },
     });
     let line = format!("{payload}\n");
-    if out.write_all(line.as_bytes()).is_err() {
-        return false;
+    let ok = write_chunked(out, line.as_bytes());
+    if done {
+        finish_chunked(out);
     }
-    let _ = out.flush();
-    true
+    ok
 }
 
 /// Fast zero-subprocess UTC ISO-8601 timestamp (replaces the old PowerShell call).
@@ -1944,10 +1965,15 @@ fn handle_client(mut stream: TcpStream, alias: &str) {
         if is_openai {
             let created = unix_now_secs();
             if streaming {
-                write_sse_head(&mut stream, cors_origin.as_deref());
-                let mut first = true;
-                let _ = emit_openai_sse_chunk(&mut stream, requested, &text, created, &mut first);
-                emit_openai_sse_done(&mut stream, requested, created);
+                let mut body_str = format_openai_sse_chunk(requested, &text, created, true);
+                body_str.push_str(&format_openai_sse_done(requested, created));
+                respond(
+                    &mut stream,
+                    200,
+                    "text/event-stream",
+                    body_str.as_bytes(),
+                    cors_origin.as_deref(),
+                );
             } else {
                 let out = openai_completion_json(requested, &text, created);
                 respond(
@@ -1959,8 +1985,23 @@ fn handle_client(mut stream: TcpStream, alias: &str) {
                 );
             }
         } else if streaming {
-            write_ndjson_head(&mut stream, cors_origin.as_deref());
-            let _ = emit_chunk(&mut stream, requested, &text, true);
+            let payload = json!({
+                "model": requested,
+                "created_at": chrono_now_cached(),
+                "message": {"role": "assistant", "content": text},
+                "response": text,
+                "chunk": text,
+                "done": true,
+                "done_reason": "stop",
+            });
+            let line = format!("{payload}\n");
+            respond(
+                &mut stream,
+                200,
+                "application/x-ndjson",
+                line.as_bytes(),
+                cors_origin.as_deref(),
+            );
         } else {
             let out = json!({
                 "model": requested,
@@ -2172,9 +2213,36 @@ fn respond(
         body.len(),
         cors
     );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(body);
+    let mut pkt = Vec::with_capacity(head.len() + body.len());
+    pkt.extend_from_slice(head.as_bytes());
+    pkt.extend_from_slice(body);
+    let _ = stream.write_all(&pkt);
     let _ = stream.flush();
+}
+
+const MAX_CONCURRENT_CONNECTIONS: usize = 64;
+
+fn existing_brain_healthy(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = s.set_write_timeout(Some(Duration::from_millis(800)));
+    let req = format!(
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if s.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 512];
+    match s.read(&mut buf) {
+        Ok(n) if n > 0 => {
+            let head = String::from_utf8_lossy(&buf[..n]);
+            head.starts_with("HTTP/1.1 200") && head.contains("\"status\":\"ok\"")
+        }
+        _ => false,
+    }
 }
 
 fn main() {
@@ -2186,6 +2254,16 @@ fn main() {
     let listener = match TcpListener::bind((bind_host.as_str(), cfg.port)) {
         Ok(l) => l,
         Err(e) => {
+            if !cfg.spawned_by_bar
+                && e.kind() == std::io::ErrorKind::AddrInUse
+                && existing_brain_healthy(cfg.port)
+            {
+                eprintln!(
+                    "nue_brain: verified healthy instance already listening on {bind_host}:{}; exiting cleanly",
+                    cfg.port
+                );
+                std::process::exit(0);
+            }
             eprintln!("nue_brain: cannot bind {bind_host}:{} - {e}", cfg.port);
             std::process::exit(1);
         }
@@ -2195,9 +2273,9 @@ fn main() {
         "nue_brain: listening on http://{bind_host}:{bound_port} (alias={})",
         cfg.alias
     );
-    let _ = std::fs::write(
-        app_root().join("backend").join("nue_brain.port"),
-        format!("{bound_port}"),
+    let _ = atomic_write(
+        &app_root().join("backend").join("nue_brain.port"),
+        &format!("{bound_port}"),
     );
 
     // Start the engine straight away so the bar's readiness probe and the
@@ -2263,10 +2341,31 @@ fn main() {
     }
 
     let alias = Arc::new(cfg.alias);
+    let active_conns = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
-        let Ok(s) = stream else { continue };
+        let Ok(mut s) = stream else { continue };
+        let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+        if prev >= MAX_CONCURRENT_CONNECTIONS {
+            active_conns.fetch_sub(1, Ordering::AcqRel);
+            respond(
+                &mut s,
+                503,
+                "application/json",
+                b"{\"error\":\"server busy\"}",
+                None,
+            );
+            continue;
+        }
         let alias_cl = Arc::clone(&alias);
+        let counter = Arc::clone(&active_conns);
         std::thread::spawn(move || {
+            struct Guard(Arc<AtomicUsize>);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let _guard = Guard(counter);
             let _ = s.set_nodelay(true);
             handle_client(s, &alias_cl);
         });
@@ -2287,12 +2386,58 @@ mod tests {
         });
 
         let mut client = TcpStream::connect(addr).expect("connect");
+        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = client.set_write_timeout(Some(Duration::from_secs(5)));
         client
             .write_all(request.as_bytes())
             .expect("write request");
         client.flush().expect("flush");
+
+        // Read until Content-Length or chunked terminator (0\r\n\r\n) so tests
+        // never hang on Windows loopback stacks that delay TCP FIN delivery.
         let mut resp = Vec::new();
-        client.read_to_end(&mut resp).expect("read response");
+        let mut tmp = [0u8; 4096];
+        let mut head_end: Option<usize> = None;
+        let mut content_len: Option<usize> = None;
+        let mut chunked = false;
+        loop {
+            match client.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    resp.extend_from_slice(&tmp[..n]);
+                    if head_end.is_none() {
+                        if let Some(pos) = resp.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            head_end = Some(end);
+                            let h = String::from_utf8_lossy(&resp[..end]);
+                            for line in h.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse::<usize>().ok();
+                                    } else if k.trim().eq_ignore_ascii_case("transfer-encoding")
+                                        && v.to_ascii_lowercase().contains("chunked")
+                                    {
+                                        chunked = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = head_end {
+                        if let Some(cl) = content_len {
+                            if resp.len() >= end + cl {
+                                resp.truncate(end + cl);
+                                break;
+                            }
+                        } else if chunked && resp[end..].windows(5).any(|w| w == b"0\r\n\r\n") {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        drop(client);
         server.join().expect("server thread");
         String::from_utf8_lossy(&resp).to_string()
     }
@@ -2388,6 +2533,9 @@ mod tests {
 
         let lan = parse_cli_args(&["nue_brain.exe", "--host", "localhost", "--host", "192.168.1.9"]);
         assert_eq!(lan.host, "127.0.0.1");
+
+        let lh = parse_cli_args(&["nue_brain.exe", "--host", "localhost"]);
+        assert_eq!(lh.host, "127.0.0.1");
 
         let v6 = parse_cli_args(&["nue_brain.exe", "--host=[::1]"]);
         assert_eq!(v6.host, "::1");

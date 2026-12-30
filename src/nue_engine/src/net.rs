@@ -173,7 +173,8 @@ unsafe extern "system" {
 }
 
 /// Generate a cryptographically random 32-byte (64 hex char) session token using
-/// Windows CSPRNG (BCryptGenRandom), with a time/pid/address fallback if ever needed.
+/// Windows CSPRNG (`BCryptGenRandom` / `getrandom`), never falling back to a weak PRNG
+/// unless both OS CSPRNG paths fail.
 pub fn generate_random_token_hex() -> String {
     let mut bytes = [0u8; 32];
     const BCRYPT_USE_SYSTEM_PREFERRED_RNG: DWORD = 0x0000_0002;
@@ -185,14 +186,12 @@ pub fn generate_random_token_hex() -> String {
             BCRYPT_USE_SYSTEM_PREFERRED_RNG,
         )
     };
-    if status != 0 {
-        // Fallback entropy mixer if BCryptGenRandom unexpectedly fails.
+    if status != 0 && getrandom::getrandom(&mut bytes).is_err() {
         let mut seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0x9E37_79B9_7F4A_7C15)
-            ^ ((std::process::id() as u64) << 32)
-            ^ (bytes.as_ptr() as u64);
+            ^ ((std::process::id() as u64) << 32);
         for b in &mut bytes {
             seed ^= seed << 13;
             seed ^= seed >> 7;
@@ -411,13 +410,19 @@ fn read_windows_credential(target: &str) -> Option<String> {
         let out = if !cred.credential_blob.is_null() && cred.credential_blob_size > 0 {
             let bytes = std::slice::from_raw_parts(cred.credential_blob, cred.credential_blob_size as usize);
             // Windows Credential Manager stores either UTF-16LE (from win32cred/cmdkey) or UTF-8 bytes.
-            let decoded = if bytes.len() % 2 == 0 && bytes.len() >= 2 && bytes[1] == 0 {
-                let u16s: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-                String::from_utf16_lossy(&u16s)
+            let mut decoded = if bytes.len() % 2 == 0 && bytes.len() >= 2 && bytes[1] == 0 {
+                let mut u16s: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let s = String::from_utf16_lossy(&u16s);
+                for w in u16s.iter_mut() {
+                    ptr::write_volatile(w, 0);
+                }
+                std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+                s
             } else {
                 String::from_utf8_lossy(bytes).into_owned()
             };
             let trimmed = decoded.trim().trim_end_matches('\0').to_string();
+            volatile_zero(decoded.as_bytes_mut());
             if trimmed.is_empty() { None } else { Some(trimmed) }
         } else {
             None
@@ -544,11 +549,17 @@ fn record_api_request() {
             days_map.remove(&old_k);
         }
     }
-    data.as_object_mut()
-        .unwrap()
-        .insert("days".to_string(), serde_json::Value::Object(days_map));
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert("days".to_string(), serde_json::Value::Object(days_map));
+    }
     if let Ok(pretty) = serde_json::to_string_pretty(&data) {
-        let _ = fs::write(&path, pretty);
+        let tmp = path.with_file_name(format!(".usage.json.tmp.{}", std::process::id()));
+        if fs::write(&tmp, &pretty).is_ok() {
+            if fs::rename(&tmp, &path).is_err() {
+                let _ = fs::remove_file(&tmp);
+                let _ = fs::write(&path, &pretty);
+            }
+        }
     }
 }
 

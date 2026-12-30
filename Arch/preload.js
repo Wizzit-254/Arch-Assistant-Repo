@@ -1,6 +1,6 @@
 // Arch Assistant preload bridge (sandbox-safe).
 // Exposes ONLY validated IPC calls to the renderer:
-//   window.electronAPI.openUrl(url) -> disabled external URL guard
+//   window.electronAPI.openUrl(url) -> opens validated https/http web URLs in default browser
 //   window.electronAPI.introSeen()  -> marks the first-run intro as seen
 //   window.electronAPI.getToken()   -> fetches per-launch loopback API token without exposing it in URLs
 //   window.electronAPI.pickFolder() -> opens native folder picker for Nue Cowork workspace
@@ -10,7 +10,14 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 function isWebUrl(u) {
-  return typeof u === "string" && /^(https?:\/\/)/i.test(u.trim());
+  if (typeof u !== "string") return false;
+  const trimmed = u.trim();
+  return (
+    trimmed.length > 0 &&
+    trimmed.length <= 2048 &&
+    !/[\x00-\x1f\x7f\s]/.test(trimmed) &&
+    /^(https?:\/\/)/i.test(trimmed)
+  );
 }
 
 try {

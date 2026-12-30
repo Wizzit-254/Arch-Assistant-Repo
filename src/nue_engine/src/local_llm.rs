@@ -140,8 +140,6 @@ pub fn resolve_fable_gguf(app_root: &Path) -> Option<PathBuf> {
         "Lithos-Math-1.5B.gguf",
         "nvidia_OpenMath-Nemotron-1.5B-Q3_K_M.gguf",
         "nvidia_OpenMath-Nemotron-1.5B-IQ4_XS.gguf",
-        "Lithos-Math-1.5B.gguf",
-        "Lithos-Math-1.5B.gguf",
         "Canto-Fennec-1.7B.gguf",
     ] {
         let p = llm_dir.join(name);
@@ -226,10 +224,14 @@ fn ensure_fable_server(app_root: &Path, wait_ms: u64) -> bool {
 static VISION_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(windows)]
+const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn SetDllDirectoryW(lpPathName: *const u16) -> i32;
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
+    fn LoadLibraryExW(lpLibFileName: *const u16, hFile: *mut c_void, dwFlags: u32) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const c_char) -> *mut c_void;
 }
 
@@ -412,6 +414,12 @@ fn ensure_server_for(app_root: &Path, use_lithos: bool, wait_ms: u64) -> Option<
 
     {
         let _guard = START_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        if !SERVER_STARTED.load(Ordering::SeqCst) && server_port_open() && !server_http_ready() {
+            crate::log_debug(&format!(
+                "local_llm: port {INPROCESS_LLM_PORT} is occupied by a non-healthy process"
+            ));
+            return None;
+        }
         if !SERVER_STARTED.load(Ordering::SeqCst) && !server_port_open() {
             let vision_dir = runtime_dir(app_root).join("vision");
             let ggml_dll = vision_dir.join("ggml.dll");
@@ -501,30 +509,42 @@ fn ensure_server_for(app_root: &Path, use_lithos: bool, wait_ms: u64) -> Option<
 fn run_ncore_server_inprocess(vision_dir: &Path, model_path: &Path, mmproj_path: Option<&Path>) {
     unsafe {
         let vdir_w = to_wide(vision_dir.as_os_str());
-        SetDllDirectoryW(vdir_w.as_ptr());
-
         let ggml_w = to_wide(vision_dir.join("ggml.dll").as_os_str());
-        let h_ggml = LoadLibraryW(ggml_w.as_ptr());
+        let mut h_ggml = LoadLibraryExW(ggml_w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
+        if h_ggml.is_null() {
+            SetDllDirectoryW(vdir_w.as_ptr());
+            h_ggml = LoadLibraryW(ggml_w.as_ptr());
+            SetDllDirectoryW(std::ptr::null());
+        }
         if !h_ggml.is_null() {
-            let sym = CString::new("ggml_backend_load_all_from_path").unwrap();
-            let p_load = GetProcAddress(h_ggml, sym.as_ptr());
-            if !p_load.is_null() {
-                type LoadBackendsFn = unsafe extern "C" fn(*const c_char);
-                let load_fn: LoadBackendsFn = std::mem::transmute(p_load);
-                if let Ok(vdir_c) = CString::new(vision_dir.to_string_lossy().as_bytes()) {
-                    load_fn(vdir_c.as_ptr());
+            if let Ok(sym) = CString::new("ggml_backend_load_all_from_path") {
+                let p_load = GetProcAddress(h_ggml, sym.as_ptr());
+                if !p_load.is_null() {
+                    type LoadBackendsFn = unsafe extern "C" fn(*const c_char);
+                    let load_fn: LoadBackendsFn = std::mem::transmute(p_load);
+                    if let Ok(vdir_c) = CString::new(vision_dir.to_string_lossy().as_bytes()) {
+                        load_fn(vdir_c.as_ptr());
+                    }
                 }
             }
         }
 
         let impl_w = to_wide(vision_dir.join("ncore-server-impl.dll").as_os_str());
-        let h_impl = LoadLibraryW(impl_w.as_ptr());
+        let mut h_impl = LoadLibraryExW(impl_w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
         if h_impl.is_null() {
-            crate::log_debug("local_llm: LoadLibraryW(ncore-server-impl.dll) failed");
+            SetDllDirectoryW(vdir_w.as_ptr());
+            h_impl = LoadLibraryW(impl_w.as_ptr());
+            SetDllDirectoryW(std::ptr::null());
+        }
+        if h_impl.is_null() {
+            crate::log_debug("local_llm: LoadLibraryExW(ncore-server-impl.dll) failed");
             SERVER_STARTED.store(false, Ordering::SeqCst);
             return;
         }
-        let sym = CString::new("?llama_server@@YAHHPEAPEAD@Z").unwrap();
+        let Ok(sym) = CString::new("?llama_server@@YAHHPEAPEAD@Z") else {
+            SERVER_STARTED.store(false, Ordering::SeqCst);
+            return;
+        };
         let p_main = GetProcAddress(h_impl, sym.as_ptr());
         if p_main.is_null() {
             crate::log_debug("local_llm: missing ?llama_server@@YAHHPEAPEAD@Z export");

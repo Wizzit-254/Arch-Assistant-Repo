@@ -498,14 +498,17 @@ fn is_elevated() -> bool {
 ///
 /// The Windows prompt that appears IS the approval the audit loop asks for:
 /// the person sees exactly what is about to run and can say no. The script is
-/// written to a temporary file and its output is read back, so the result is
-/// reported honestly instead of "probably worked".
+/// written to an unpredictable temporary file and its output is read back, so
+/// the result is reported honestly instead of "probably worked".
 fn ps_elevated(script: &str, secs: u64) -> String {
     if is_elevated() {
         return ps_timed("action", script, secs);
     }
-    let tmp = std::env::temp_dir().join(format!("nue_opt_{}.ps1", std::process::id()));
-    let out_file = std::env::temp_dir().join(format!("nue_opt_{}.out", std::process::id()));
+    let mut rnd = [0u8; 8];
+    let _ = getrandom::getrandom(&mut rnd);
+    let nonce = u64::from_le_bytes(rnd);
+    let tmp = std::env::temp_dir().join(format!("nue_opt_{}_{:016x}.ps1", std::process::id(), nonce));
+    let out_file = std::env::temp_dir().join(format!("nue_opt_{}_{:016x}.out", std::process::id(), nonce));
     // The script writes what it did into a file, so the result can be read
     // back even though it ran in another window.
     let body = format!(
@@ -549,30 +552,66 @@ fn ps(script: &str) -> String {
     run_powershell(script)
 }
 
-/// Run a PowerShell script with a hard time limit. A collector that hangs
-/// must never hold up the whole optimisation run.
+/// Run a PowerShell script with a hard time limit and actively kill the child
+/// process on timeout so hung collectors never leak zombie PowerShell processes.
 fn ps_timed(label: &str, script: &str, secs: u64) -> String {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
     let started = Instant::now();
-    let label = label.to_string();
-    let script = script.to_string();
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
-    std::thread::spawn(move || {
-        let out = run_powershell(&script);
-        let _ = tx.send(out);
-    });
-    match rx.recv_timeout(std::time::Duration::from_secs(secs)) {
-        Ok(out) => {
-            let took = started.elapsed().as_secs_f64();
-            if took > 3.0 {
-                eprintln!("[optimize] collector {label} took {took:.1}s");
-            }
-            out
+    let timeout = std::time::Duration::from_secs(secs.max(1));
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .creation_flags(0x0800_0000);
+
+    let Ok(mut child) = cmd.spawn() else {
+        return String::new();
+    };
+    let stdout_pipe = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(r) = stdout_pipe {
+            let _ = r.take(2 * 1024 * 1024).read_to_end(&mut buf);
         }
-        Err(_) => {
-            eprintln!("[optimize] collector {label} timed out after {secs}s - skipped");
-            String::new()
+        buf
+    });
+    let mut timed_out = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => break,
         }
     }
+    if timed_out {
+        eprintln!("[optimize] collector {label} timed out after {secs}s - killed");
+        return String::new();
+    }
+    let took = started.elapsed().as_secs_f64();
+    if took > 3.0 {
+        eprintln!("[optimize] collector {label} took {took:.1}s");
+    }
+    let bytes = reader.join().unwrap_or_default();
+    String::from_utf8_lossy(&bytes).to_string()
 }
 
 /// A collector with its own name and time limit.
@@ -2700,8 +2739,14 @@ $out | ConvertTo-Json
             let mut done: Vec<String> = Vec::new();
             let mut failed: Vec<String> = Vec::new();
             for d in disks.iter().take(4) {
+                let valid_vhdx = d.to_ascii_lowercase().ends_with(".vhdx")
+                    && !d.chars().any(|c| c.is_control() || matches!(c, '"' | '$' | '`' | ';' | '|' | '&'));
+                if !valid_vhdx {
+                    failed.push(format!("{d}: rejected unsafe virtual disk path"));
+                    continue;
+                }
                 let script = format!(
-                    "$p='{}'; if(Get-Command Optimize-VHD -ErrorAction SilentlyContinue){{ Optimize-VHD -Path $p -Mode Full -ErrorAction Stop; 'compacted' }} else {{ $s=Join-Path $env:TEMP ('compact_{0}.txt'); \"select vdisk file=`\"$p`\"`ncompact vdisk`nexit\" | Set-Content $s; diskpart /s $s | Out-Null; Remove-Item $s -Force; 'diskpart' }}",
+                    "$p='{}'; if(Get-Command Optimize-VHD -ErrorAction SilentlyContinue){{ Optimize-VHD -Path $p -Mode Full -ErrorAction Stop; 'compacted' }} else {{ $s=Join-Path $env:TEMP ('compact_' + $PID + '.txt'); \"select vdisk file=`\"$p`\"`ncompact vdisk`nexit\" | Set-Content $s; diskpart /s $s | Out-Null; Remove-Item $s -Force; 'diskpart' }}",
                     d.replace('\'', "''")
                 );
                 let out = ps_elevated(&script, 240);
@@ -2783,14 +2828,16 @@ $out | ConvertTo-Json
             if interface.is_empty() {
                 return (json!({"status": "skipped", "reason": "no connected network adapter was found"}), Value::Null, Vec::new());
             }
-            let servers = step
+            let servers: Vec<String> = step
                 .get("servers")
                 .and_then(|v| v.as_array())
                 .map(|l| {
                     l.iter()
-                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .filter_map(|v| v.as_str())
+                        .filter_map(|s| s.trim().parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string()))
                         .collect::<Vec<String>>()
                 })
+                .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| vec!["1.1.1.1".to_string(), "1.0.0.1".to_string()]);
             let before = ps_json_timed(
                 "dns-backup",
@@ -2800,11 +2847,15 @@ $out | ConvertTo-Json
                 ),
                 30,
             );
-            let list = servers.join(",");
+            let ps_servers = servers
+                .iter()
+                .map(|ip| format!("'{ip}'"))
+                .collect::<Vec<_>>()
+                .join(",");
             let script = format!(
-                "Set-DnsClientServerAddress -InterfaceAlias '{}' -ServerAddresses @{} -ErrorAction Stop; Clear-DnsClientCache -ErrorAction SilentlyContinue; 'set'",
+                "Set-DnsClientServerAddress -InterfaceAlias '{}' -ServerAddresses @({}) -ErrorAction Stop; Clear-DnsClientCache -ErrorAction SilentlyContinue; 'set'",
                 interface.replace('\'', "''"),
-                list
+                ps_servers
             );
             let out = ps_elevated(&script, 90);
             let ok = out.contains("set");

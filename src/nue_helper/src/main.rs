@@ -67,7 +67,6 @@ mod native_win {
     pub const VK_X: UINT = 0x58;
     pub const WDA_EXCLUDEFROMCAPTURE: DWORD = 0x0000_0011;
     pub const PM_REMOVE: UINT = 0x0001;
-    pub const MONITOR_DEFAULTTONEAREST: DWORD = 2;
 
     #[link(name = "user32")]
     extern "system" {
@@ -83,7 +82,6 @@ mod native_win {
         pub fn GetWindowTextW(hwnd: HWND, buf: *mut u16, max_count: i32) -> i32;
         pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut DWORD) -> DWORD;
         pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
-        pub fn MonitorFromPoint(pt: POINT, flags: DWORD) -> HANDLE;
         pub fn SetProcessDpiAwarenessContext(ctx: isize) -> BOOL;
     }
 

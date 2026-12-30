@@ -93,31 +93,51 @@ class MockReleaseState:
 
 def make_handler(state: MockReleaseState):
     class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, fmt, *args):
             pass
+
+        def _send_single(
+            self,
+            status: int,
+            reason: str,
+            headers: list[tuple[str, str]],
+            body: bytes = b"",
+        ) -> None:
+            # Coalesce status + headers + body into ONE sendall() so loopback
+            # responses never stall on Windows 11 Build 26300 (BBR2 + loopbacklargemtu).
+            lines = [f"HTTP/1.1 {status} {reason}"]
+            for k, v in headers:
+                lines.append(f"{k}: {v}")
+            lines.append("Connection: close")
+            head = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
+            self.connection.sendall(head + body)
+            self.close_connection = True
 
         def _serve(self, send_body: bool):
             path = self.path.split("?", 1)[0]
             if path == "/downloads/updates.json":
                 if state.manifest is None:
-                    self.send_response(404)
-                    self.end_headers()
+                    self._send_single(404, "Not Found", [("Content-Length", "0")])
                     return
                 body = json.dumps(state.manifest).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                if send_body:
-                    self.wfile.write(body)
+                self._send_single(
+                    200,
+                    "OK",
+                    [
+                        ("Content-Type", "application/json"),
+                        ("Content-Length", str(len(body))),
+                    ],
+                    body if send_body else b"",
+                )
                 return
 
             if path.startswith("/downloads/"):
                 fname = path[len("/downloads/"):]
                 entry = state.files.get(fname)
                 if not entry:
-                    self.send_response(404)
-                    self.end_headers()
+                    self._send_single(404, "Not Found", [("Content-Length", "0")])
                     return
                 data: bytes = entry["data"]
                 rng = self.headers.get("Range")
@@ -125,27 +145,33 @@ def make_handler(state: MockReleaseState):
                     start_str = rng[len("bytes="):].split("-", 1)[0]
                     start = int(start_str) if start_str.isdigit() else 0
                     part = data[start:]
-                    self.send_response(206)
-                    self.send_header("Content-Range", f"bytes {start}-{len(data)-1}/{len(data)}")
-                    self.send_header("Content-Length", str(len(part)))
-                    self.send_header("ETag", entry["etag"])
-                    self.send_header("Last-Modified", entry["last_modified"])
-                    self.end_headers()
-                    self.wfile.write(part)
+                    self._send_single(
+                        206,
+                        "Partial Content",
+                        [
+                            ("Content-Range", f"bytes {start}-{len(data)-1}/{len(data)}"),
+                            ("Content-Length", str(len(part))),
+                            ("ETag", entry["etag"]),
+                            ("Last-Modified", entry["last_modified"]),
+                        ],
+                        part,
+                    )
                     return
 
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(len(data)))
-                self.send_header("ETag", entry["etag"])
-                self.send_header("Last-Modified", entry["last_modified"])
-                self.end_headers()
-                if send_body:
-                    self.wfile.write(data)
+                self._send_single(
+                    200,
+                    "OK",
+                    [
+                        ("Content-Type", "application/octet-stream"),
+                        ("Content-Length", str(len(data))),
+                        ("ETag", entry["etag"]),
+                        ("Last-Modified", entry["last_modified"]),
+                    ],
+                    data if send_body else b"",
+                )
                 return
 
-            self.send_response(404)
-            self.end_headers()
+            self._send_single(404, "Not Found", [("Content-Length", "0")])
 
         def do_HEAD(self):
             self._serve(send_body=False)
