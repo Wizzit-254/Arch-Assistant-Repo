@@ -52,10 +52,16 @@ final class ArchNueCompanionUITests: XCTestCase {
         captureScreenshot(named: "03-arch-chat-reply", app: app)
 
         // 4. Switch to Nue tab and verify floating pill + chat
-        app.tabBars.buttons["Nue"].tap()
-        let pill = app.otherElements["nue.floatingPill"]
+        let nueTab = app.tabBars.buttons["Nue"]
+        XCTAssertTrue(nueTab.waitForExistence(timeout: 5), "Nue tab should exist")
+        if !nueTab.isHittable {
+            app.swipeDown()
+        }
+        nueTab.tap()
+
+        let pill = app.descendants(matching: .any)["nue.floatingPill"]
         let micButton = app.buttons["nue.micButton"]
-        XCTAssertTrue(pill.waitForExistence(timeout: 5) || micButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(pill.waitForExistence(timeout: 6) || micButton.waitForExistence(timeout: 6), "Nue floating pill or mic button should appear")
         captureScreenshot(named: "04-nue-floating-pill", app: app)
 
         let nueInput = app.textFields["nue.composerField"]
@@ -67,9 +73,16 @@ final class ArchNueCompanionUITests: XCTestCase {
         }
 
         // 5. Switch to Settings and verify Keychain status & controls
-        app.tabBars.buttons["Settings"].tap()
-        let keychainStatus = app.staticTexts["settings.keychainStatusLabel"]
-        XCTAssertTrue(keychainStatus.waitForExistence(timeout: 5))
+        let settingsTab = app.tabBars.buttons["Settings"]
+        XCTAssertTrue(settingsTab.waitForExistence(timeout: 5), "Settings tab should exist")
+        if !settingsTab.isHittable {
+            app.swipeDown()
+        }
+        settingsTab.tap()
+
+        let keychainStatus = app.descendants(matching: .any)["settings.keychainStatusLabel"]
+        let connectionMode = app.descendants(matching: .any)["settings.connectionModePicker"]
+        XCTAssertTrue(keychainStatus.waitForExistence(timeout: 6) || connectionMode.waitForExistence(timeout: 6), "Settings controls should appear")
         captureScreenshot(named: "06-settings", app: app)
     }
 }

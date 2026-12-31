@@ -94,6 +94,9 @@ public struct NueView: View {
                         onSend: {
                             let text = draft
                             draft = ""
+                            #if canImport(UIKit)
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            #endif
                             store.sendNueMessage(text, includeLastOCR: !store.lastOCRText.isEmpty)
                         }
                     )
@@ -254,6 +257,7 @@ private struct NueMessageListView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
             }
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: messages.last?.text) { _, _ in
                 if let lastID = messages.last?.id {
                     withAnimation(.easeOut(duration: 0.16)) {

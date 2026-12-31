@@ -130,6 +130,9 @@ public struct ArchView: View {
     private func submitDraft() {
         let text = draft
         draft = ""
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
         store.sendArchMessage(text)
     }
 }
@@ -239,6 +242,7 @@ private struct ArchMessageListView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
             }
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: messages.last?.text) { _, _ in
                 if let lastID = messages.last?.id {
                     withAnimation(.easeOut(duration: 0.18)) {
