@@ -14,9 +14,9 @@ final class ArchNueCompanionUITests: XCTestCase {
     }
 
     @MainActor
-    func testArchNueAndSettingsEndToEndFlow() async throws {
+    func testArchEndToEndFlow() async throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-ui-test"]
+        app.launchArguments = ["-ui-test", "-tab", "arch"]
         app.launch()
 
         // 1. Verify Arch empty state
@@ -50,39 +50,42 @@ final class ArchNueCompanionUITests: XCTestCase {
         let replyLabel = app.staticTexts.containing(identityPredicate).firstMatch
         XCTAssertTrue(replyLabel.waitForExistence(timeout: 6), "Arch should answer with canonical identity")
         captureScreenshot(named: "03-arch-chat-reply", app: app)
+    }
 
-        // 4. Switch to Nue tab and verify floating pill + chat
-        let nueTab = app.tabBars.buttons["Nue"]
-        XCTAssertTrue(nueTab.waitForExistence(timeout: 5), "Nue tab should exist")
-        if !nueTab.isHittable {
-            app.swipeDown()
-        }
-        nueTab.tap()
+    @MainActor
+    func testNueFloatingPillEndToEndFlow() async throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-test", "-tab", "nue"]
+        app.launch()
 
         let pill = app.descendants(matching: .any)["nue.floatingPill"]
         let micButton = app.buttons["nue.micButton"]
-        XCTAssertTrue(pill.waitForExistence(timeout: 6) || micButton.waitForExistence(timeout: 6), "Nue floating pill or mic button should appear")
+        XCTAssertTrue(pill.waitForExistence(timeout: 8) || micButton.waitForExistence(timeout: 8), "Nue floating pill or mic button should appear")
         captureScreenshot(named: "04-nue-floating-pill", app: app)
 
         let nueInput = app.textFields["nue.composerField"]
-        if nueInput.waitForExistence(timeout: 4) {
-            nueInput.tap()
-            nueInput.typeText("Who are you?")
-            app.buttons["nue.sendButton"].tap()
-            captureScreenshot(named: "05-nue-reply", app: app)
-        }
+        XCTAssertTrue(nueInput.waitForExistence(timeout: 6), "Nue composer field should appear")
+        nueInput.tap()
+        nueInput.typeText("Who are you?")
 
-        // 5. Switch to Settings and verify Keychain status & controls
-        let settingsTab = app.tabBars.buttons["Settings"]
-        XCTAssertTrue(settingsTab.waitForExistence(timeout: 5), "Settings tab should exist")
-        if !settingsTab.isHittable {
-            app.swipeDown()
-        }
-        settingsTab.tap()
+        let sendButton = app.buttons["nue.sendButton"]
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 5))
+        sendButton.tap()
+
+        let nueReplyPredicate = NSPredicate(format: "label CONTAINS[c] %@", "Nue")
+        XCTAssertTrue(app.staticTexts.containing(nueReplyPredicate).firstMatch.waitForExistence(timeout: 6))
+        captureScreenshot(named: "05-nue-reply", app: app)
+    }
+
+    @MainActor
+    func testSettingsKeychainEndToEndFlow() async throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-test", "-tab", "settings"]
+        app.launch()
 
         let keychainStatus = app.descendants(matching: .any)["settings.keychainStatusLabel"]
         let connectionMode = app.descendants(matching: .any)["settings.connectionModePicker"]
-        XCTAssertTrue(keychainStatus.waitForExistence(timeout: 6) || connectionMode.waitForExistence(timeout: 6), "Settings controls should appear")
+        XCTAssertTrue(keychainStatus.waitForExistence(timeout: 8) || connectionMode.waitForExistence(timeout: 8), "Settings Keychain & privacy controls should appear")
         captureScreenshot(named: "06-settings", app: app)
     }
 }
